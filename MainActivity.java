@@ -10,7 +10,6 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
@@ -33,10 +32,13 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
+import android.net.NetworkRequest;
+import android.net.TrafficStats;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
@@ -53,12 +55,9 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.VelocityTracker;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
@@ -75,7 +74,6 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -89,26 +87,34 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
 
     private static final String URL_LOGIN = "https://tesoroenlinea.bt.com.ve/lg";
-    private static final String URL_GIF_LOADER = "https://tesoroenlinea.bt.com.ve/img/loader.gif?1792770684";
     private static final int MONTO_MINIMO = 10;
     private static final int MONTO_MAXIMO = 500;
     private static final int MONTO_PASO = 10;
+    private static final int MONTO_DEFECTO = 500;
     private static final String ORIGEN_FONDOS = "Sueldos y Salarios";
     private static final String DESTINO_FONDOS = "Ahorro";
     private static final int MAX_CUENTAS_SIMULTANEAS = 4;
@@ -126,26 +132,18 @@ public class MainActivity extends Activity {
     // Borde verde oscuro neón para cuenta seleccionada
     private static final String COLOR_BORDE_SELECCION_NEON = "#009E42";
 
-    // Contenedores raíz y navegación por pestañas con swipe
+    // Caché en RAM compartida entre los 4 perfiles para descargar librerías JS/CSS/imágenes 1 sola vez
+    private final ConcurrentHashMap<String, byte[]> cacheEstaticosRam = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> locksDescargaUrl = new ConcurrentHashMap<>();
+    private final ExecutorService poolRedRapida = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r);
+        t.setPriority(Thread.MAX_PRIORITY);
+        return t;
+    });
+
+    // Contenedores principales (solo panel principal, sin pestañas ni barras extras)
     private FrameLayout frameRoot;
-    private LinearLayout mainVertical;
-    private FrameLayout contenedorPaginasSwipe;
-    private LinearLayout vistaPrincipalCuentas;
-    private ScrollView vistaHistorialScroll;
-    private ScrollView vistaAjustesScroll;
-    private ScrollView vistaPerfilScroll;
-
-    // Header principal
-    private TextView lblTituloApp;
-    private TextView badgeEstado;
-
-    // Panel principal (Cuentas)
     private LinearLayout panelControlContainer;
-    private LinearLayout cardTiempos;
-    private TextView lblTRef, lblTRel, lblRefrescoVal, lblReloginVal;
-    private Button btnCuenta, btnOjoPrivacidad, btnIniciar, btnDetener;
-
-    // Navegador Multi-Cuenta
     private LinearLayout webViewContainer;
     private LinearLayout barraPestanasMulti;
     private LinearLayout chromeToolbar;
@@ -161,84 +159,24 @@ public class MainActivity extends Activity {
     private LinearLayout barraZoomDesplegable;
     private TextView lblZoomActualBarra;
 
-    // Pestaña Historial
-    private LinearLayout vistaHistorialContainer;
-    private LinearLayout barraFiltrosHistorial;
-    private ScrollView scrollHistorialConsola;
-    private TextView txtHistorialConsola;
-    private LinearLayout contenedorComprasExitosas;
-    private TextView lblHistBig, lblHistSub, lblTituloComprasExitosas, lblSubComprasExitosas;
-    private Button btnLimpiarHist;
+    private TextView badgeEstado, lblRefrescoVal, lblReloginVal, txtConsola;
+    private ScrollView scrollConsola;
+    private FrameLayout consoleWrapper;
+    private Button btnCuenta, btnOjoPrivacidad, btnIniciar, btnDetener, btnFoldConsola;
 
-    // Pestaña Ajustes
-    private TextView lblAjustesBig, lblAjustesSub;
-    private LinearLayout cardTemaAjustes, cardAlertasAjustes;
-    private TextView lblSubTema, lblDescTema, lblSubAlertas, lblDescAlertas;
-    private LinearLayout cardPrevOscuro, cardPrevZafiro, cardPrevClaro;
-    private ImageView imgPrevOscuro, imgPrevZafiro, imgPrevClaro;
-    private TextView txtPrevOscuro, txtPrevZafiro, txtPrevClaro;
-    private LinearLayout panelBarraGlass;
-    private TextView lblItemBarraGlass, lblDescItemBarraGlass;
-    private Button btnToggleBarraGlass;
-
-    private LinearLayout panelItemTurbo, panelItemOrd, panelItemCompra, panelItemVib;
-    private TextView lblItemTurbo, lblDescItemTurbo;
-    private TextView lblItemOrd, lblDescItemOrd;
-    private TextView lblItemCompra, lblDescItemCompra;
-    private TextView lblItemVib, lblDescItemVib, lblNivelVibValor;
-    private Button btnToggleTurbo, btnToggleOrd, btnToggleCompra;
-    private SeekBar seekBarVibracion;
-
-    // Pestaña Perfil
-    private LinearLayout cardPerfilPrincipal, boxPerfilDevice, boxPerfilCuentas, boxPerfilClave;
-    private ImageView imgAvatarPerfil;
-    private TextView lblNombrePerfil, lblValorDevicePerfil, lblValorCuentasPerfil, lblValorClavePerfil;
-    private TextView btnMantenerMostrarClave, lblPieLicenciaPerfil;
-    private Button btnCerrarSesionPerfil;
-
-    // Overlay de Login de Licencia
+    // Overlay de acceso (solo en primer inicio si no está recordado)
     private LinearLayout loginClienteOverlay;
     private EditText edtUserLicGlobal, edtPassLicGlobal;
     private Button btnOjoLicGlobal;
     private CheckBox chkRecordarGlobal;
     private TextView lblEstadoValidacionLic;
 
-    // Barra flotante inferior
-    private FrameLayout contenedorBarraFlotante;
-    private ImageView imgFondoBlurGlass;
-    private View indicadorDeslizanteBarra;
-    private LinearLayout barraFlotante;
-    private LinearLayout navBtnCuentas, navBtnHistorial, navBtnAjustes, navBtnPerfil;
-    private ImageView navIconCuentas, navIconHistorial, navIconAjustes, navIconPerfil;
-    private TextView navTxtCuentas, navTxtHistorial, navTxtAjustes, navTxtPerfil;
-    private boolean barraOcultaActualmente = false;
-    private long ultimoCambioTiempoScrollMs = 0L;
-    private float velocidadScrollSuavizada = 0f;
-    private long ultimoRenderGlassMs = 0L;
-
-    // Gesto de swipe lateral entre pestañas
-    private VelocityTracker velocityTrackerSwipe;
-    private float touchStartX = 0f, touchStartY = 0f;
-    private boolean deslizandoPestanaHorizontal = false;
-    private boolean gestoDescartado = false;
-    private int pestanaVecinaSwipe = -1;
-
-    private int pestanaInferiorActual = 0;
-    private int filtroHistorialSlot = -1;
-
-    // Ajustes guardados
-    private int temaActual = 0;
-    private boolean barraGlassActiva = false;
-    private boolean modoTurboSinImagenes = false; // Desactivado por defecto al instalar
-    private boolean alertaOrdinariaActiva = true; // Activada por defecto
-    private boolean alertaCompraActiva = true;    // Activada por defecto
-    private int intensidadVibracion = 85;         // Activada por defecto
-
     private boolean usuarioOculto = false;
+    private boolean consolaVisible = false; // Plegada por defecto para dar máximo espacio al banco
 
     // -1 = Vista Mosaico (Todas), 0..3 = Pestaña individual enfocada
     private int slotEnfocado = -1;
-    // Índice del panel cuya URL se muestra cuando está en modo Todas
+    // Índice del panel cuya URL se muestra
     private int slotInspeccionadoUrl = 0;
     // -1 = Ninguna cuenta marcada con borde verde oscuro neón, 0..3 = cuenta seleccionada
     private int slotSeleccionadoBorde = -1;
@@ -252,41 +190,7 @@ public class MainActivity extends Activity {
     private boolean avisoSinInternetMostrado = false;
     private long ultimaVerificacionNubeMs = 0L;
     private ConnectivityManager.NetworkCallback networkCallback;
-
-    private final ArrayList<EntradaLog> historialGlobalLogs = new ArrayList<>();
-    private final ArrayList<RegistroCompraExitosa> listaComprasExitosas = new ArrayList<>();
-
-    private static class EntradaLog {
-        final int slotIndex;
-        final String usuario;
-        final String hora;
-        final String mensaje;
-
-        EntradaLog(int slotIndex, String usuario, String hora, String mensaje) {
-            this.slotIndex = slotIndex;
-            this.usuario = usuario;
-            this.hora = hora;
-            this.mensaje = mensaje;
-        }
-    }
-
-    private static class RegistroCompraExitosa {
-        final String usuario;
-        final String cedula;
-        final String fechaHora;
-        final String montoUsd;
-        final String tasaBcv;
-        final String codigoOperacion;
-
-        RegistroCompraExitosa(String usuario, String cedula, String fechaHora, String montoUsd, String tasaBcv, String codigoOperacion) {
-            this.usuario = usuario;
-            this.cedula = cedula;
-            this.fechaHora = fechaHora;
-            this.montoUsd = montoUsd;
-            this.tasaBcv = tasaBcv;
-            this.codigoOperacion = codigoOperacion;
-        }
-    }
+    private ConnectivityManager.NetworkCallback priorityNetCallback;
 
     private enum EstadoBot {
         DETENIDO,
@@ -318,11 +222,8 @@ public class MainActivity extends Activity {
         String cedula = "";
         String usuario = "";
         String contrasena = "";
-        int montoCompra = 500;
-
+        int montoCompra = MONTO_DEFECTO;
         String csrfTokenGuardado = "";
-        String ultimaTasaLeida = "--";
-        String ultimoCodigoOpLeido = "--";
 
         LinearLayout tarjetaCompleta;
         LinearLayout barraCabeceraMini;
@@ -388,14 +289,14 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        prefs = getSharedPreferences("VigilanteBTPrefs", Context.MODE_PRIVATE);
+        getWindow().setStatusBarColor(Color.parseColor("#0F1115"));
+        getWindow().setNavigationBarColor(Color.parseColor("#0F1115"));
 
-        temaActual = prefs.getInt("tema_app_v2", 0);
-        barraGlassActiva = prefs.getBoolean("barra_glass_iphone_on", false);
-        modoTurboSinImagenes = prefs.getBoolean("modo_turbo_v3_off_default", false);
-        alertaOrdinariaActiva = prefs.getBoolean("alerta_ord", true);
-        alertaCompraActiva = prefs.getBoolean("alerta_compra", true);
-        intensidadVibracion = prefs.getInt("intensidad_vibracion_v1", 85);
+        // Prioridad máxima de CPU y red desde el milisegundo 0
+        concentrarRedAlMaximoEnEstePrograma(true);
+        precalentarDnsBanco();
+
+        prefs = getSharedPreferences("VigilanteBTPrefs", Context.MODE_PRIVATE);
         nivelZoom = prefs.getInt("zoom_web", 70);
 
         for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
@@ -406,17 +307,28 @@ public class MainActivity extends Activity {
         inicializarLosCuatroNavegadores();
         registrarMonitorPasivoRed();
         cargarCuentasActivasGuardadas();
-        cargarComprasExitosasGuardadas();
-        aplicarTemaVisual();
         iniciarCicloReloj();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        concentrarRedAlMaximoEnEstePrograma(true);
     }
 
     @Override
     protected void onDestroy() {
         try {
+            concentrarRedAlMaximoEnEstePrograma(false);
+        } catch (Exception ignored) {}
+
+        try {
             ConnectivityManager cmNet = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cmNet != null && networkCallback != null) {
                 cmNet.unregisterNetworkCallback(networkCallback);
+            }
+            if (cmNet != null && priorityNetCallback != null) {
+                cmNet.unregisterNetworkCallback(priorityNetCallback);
             }
         } catch (Exception ignored) {}
 
@@ -440,10 +352,155 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    // =========================================================================================
+    // PRIORIDAD MÁXIMA DE INTERNET Y DATOS + CACHÉ EN RAM COMPARTIDA ENTRE LOS 4 PERFILES
+    // =========================================================================================
+    private void precalentarDnsBanco() {
+        poolRedRapida.execute(() -> {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
+                TrafficStats.setThreadStatsTag(0xB795);
+                InetAddress.getAllByName("tesoroenlinea.bt.com.ve");
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private void concentrarRedAlMaximoEnEstePrograma(boolean activarPrioridadMaxima) {
+        try {
+            System.setProperty("http.keepAlive", "true");
+            System.setProperty("http.maxConnections", "24");
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
+            TrafficStats.setThreadStatsTag(0xB795);
+
+            final ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+
+            if (!activarPrioridadMaxima) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    cm.bindProcessToNetwork(null);
+                }
+                return;
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network redActiva = cm.getActiveNetwork();
+                if (redActiva != null) {
+                    cm.bindProcessToNetwork(redActiva);
+                }
+                if (priorityNetCallback == null) {
+                    priorityNetCallback = new ConnectivityManager.NetworkCallback() {
+                        @Override
+                        public void onAvailable(Network network) {
+                            try {
+                                cm.bindProcessToNetwork(network);
+                            } catch (Throwable ignored) {}
+                        }
+                    };
+                    try {
+                        NetworkRequest req = new NetworkRequest.Builder()
+                                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                                .build();
+                        cm.requestNetwork(req, priorityNetCallback);
+                    } catch (Throwable ignored) {
+                        priorityNetCallback = null;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private boolean esRecursoEstaticoCacheable(String urlLower) {
+        if (urlLower == null || !urlLower.contains("tesoroenlinea.bt.com.ve")) return false;
+        String pathOnly = urlLower;
+        int qIdx = pathOnly.indexOf('?');
+        if (qIdx != -1) pathOnly = pathOnly.substring(0, qIdx);
+        if (pathOnly.contains("/livewire/")) return false;
+        return pathOnly.endsWith(".js") || pathOnly.endsWith(".css")
+                || pathOnly.endsWith(".png") || pathOnly.endsWith(".jpg")
+                || pathOnly.endsWith(".jpeg") || pathOnly.endsWith(".gif")
+                || pathOnly.endsWith(".webp") || pathOnly.endsWith(".svg")
+                || pathOnly.endsWith(".ico") || pathOnly.endsWith(".woff")
+                || pathOnly.endsWith(".woff2") || pathOnly.endsWith(".ttf");
+    }
+
+    private String obtenerMimeDeUrl(String urlLower) {
+        String pathOnly = urlLower;
+        int qIdx = pathOnly.indexOf('?');
+        if (qIdx != -1) pathOnly = pathOnly.substring(0, qIdx);
+        if (pathOnly.endsWith(".css")) return "text/css";
+        if (pathOnly.endsWith(".js")) return "application/javascript";
+        if (pathOnly.endsWith(".png")) return "image/png";
+        if (pathOnly.endsWith(".jpg") || pathOnly.endsWith(".jpeg")) return "image/jpeg";
+        if (pathOnly.endsWith(".gif")) return "image/gif";
+        if (pathOnly.endsWith(".webp")) return "image/webp";
+        if (pathOnly.endsWith(".svg")) return "image/svg+xml";
+        if (pathOnly.endsWith(".ico")) return "image/x-icon";
+        if (pathOnly.endsWith(".woff2")) return "font/woff2";
+        if (pathOnly.endsWith(".woff")) return "font/woff";
+        if (pathOnly.endsWith(".ttf")) return "font/ttf";
+        return "application/octet-stream";
+    }
+
+    private WebResourceResponse construirRespuestaDesdeBytes(String mime, byte[] data) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Cache-Control", "public, max-age=86400");
+        return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, new ByteArrayInputStream(data));
+    }
+
+    private WebResourceResponse obtenerEstaticoDesdeRam(String urlStr) {
+        try {
+            String low = urlStr.toLowerCase(Locale.ROOT);
+            String mime = obtenerMimeDeUrl(low);
+            byte[] cached = cacheEstaticosRam.get(urlStr);
+            if (cached != null && cached.length > 0) {
+                return construirRespuestaDesdeBytes(mime, cached);
+            }
+
+            // Evitar descargar el mismo archivo 4 veces en paralelo desde los 4 perfiles
+            Object lock = locksDescargaUrl.computeIfAbsent(urlStr, k -> new Object());
+            synchronized (lock) {
+                cached = cacheEstaticosRam.get(urlStr);
+                if (cached != null && cached.length > 0) {
+                    return construirRespuestaDesdeBytes(mime, cached);
+                }
+                TrafficStats.setThreadStatsTag(0xB795);
+                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection(Proxy.NO_PROXY);
+                conn.setConnectTimeout(4500);
+                conn.setReadTimeout(6000);
+                conn.setUseCaches(true);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+                conn.setRequestProperty("Accept", "*/*");
+                conn.setRequestProperty("Connection", "keep-alive");
+
+                if (conn.getResponseCode() == 200) {
+                    InputStream is = conn.getInputStream();
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream(16384);
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        bos.write(buf, 0, n);
+                    }
+                    is.close();
+                    byte[] bytes = bos.toByteArray();
+                    if (bytes.length > 0) {
+                        cacheEstaticosRam.put(urlStr, bytes);
+                        return construirRespuestaDesdeBytes(mime, bytes);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    // =========================================================================================
+    // SELECCIÓN DE CUENTA CON BORDE VERDE OSCURO NEÓN
+    // =========================================================================================
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (ev.getActionMasked() == MotionEvent.ACTION_DOWN
-                && pestanaInferiorActual == 0
                 && (loginClienteOverlay == null || loginClienteOverlay.getVisibility() != View.VISIBLE)) {
             int rawX = (int) ev.getRawX();
             int rawY = (int) ev.getRawY();
@@ -504,26 +561,24 @@ public class MainActivity extends Activity {
     }
 
     private void actualizarBordesSeleccionCuentas() {
-        String bgCard = colFondoTarjeta();
-        String borderNormal = colBordeTarjeta();
         for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
             SesionBot s = sesiones[i];
             if (s == null || s.tarjetaCompleta == null) continue;
             boolean sel = (slotSeleccionadoBorde == i && s.activa);
             if (sel) {
                 GradientDrawable gdSel = new GradientDrawable();
-                gdSel.setColor(Color.parseColor(bgCard));
+                gdSel.setColor(Color.parseColor("#18181B"));
                 gdSel.setCornerRadius(dp(6));
                 gdSel.setStroke(dp(2.5f), Color.parseColor(COLOR_BORDE_SELECCION_NEON));
                 s.tarjetaCompleta.setBackground(gdSel);
             } else {
-                s.tarjetaCompleta.setBackground(fondoRedondeadoConBorde(bgCard, borderNormal, 6, 1));
+                s.tarjetaCompleta.setBackground(fondoRedondeadoConBorde("#18181B", "#2E3035", 6, 1));
             }
         }
     }
 
     // =========================================================================================
-    // SISTEMA DE LICENCIAS Y ACCESO (VERIFICACIÓN EN NUBE / LOCAL)
+    // SISTEMA DE LICENCIAS (VERIFICACIÓN EN NUBE / LOCAL - ENTRADA INSTANTÁNEA SI RECORDADO)
     // =========================================================================================
     private String obtenerDeviceIdUnico() {
         try {
@@ -558,9 +613,6 @@ public class MainActivity extends Activity {
             if (loginClienteOverlay != null) {
                 loginClienteOverlay.setVisibility(View.VISIBLE);
             }
-            if (contenedorBarraFlotante != null) {
-                contenedorBarraFlotante.setVisibility(View.GONE);
-            }
             new AlertDialog.Builder(MainActivity.this)
                     .setTitle("Cuenta Desactivada")
                     .setMessage(detalleExtra != null && !detalleExtra.isEmpty()
@@ -571,32 +623,21 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void guardarDatosExitoLoginLicencia(String usr, String clv, boolean recordar, String deviceId, String fechaCreacionLic) {
-        String ahoraStr = new SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(new Date());
-        String fechaCreadaPrev = prefs.getString("fecha_creacion_lic_v3", "");
-        String fechaCreadaFinal = (fechaCreacionLic != null && !fechaCreacionLic.isEmpty())
-                ? fechaCreacionLic
-                : (!fechaCreadaPrev.isEmpty() ? fechaCreadaPrev : ahoraStr);
-
+    private void guardarDatosExitoLoginLicencia(String usr, String clv, boolean recordar, String deviceId) {
         prefs.edit()
                 .putBoolean("sesion_cliente_recordada_v3", recordar)
                 .putString("usr_licencia_activa_v3", usr)
                 .putString("clv_licencia_activa_v3", clv)
                 .putString("device_id_vinculado_v3", deviceId)
-                .putString("fecha_creacion_lic_v3", fechaCreadaFinal)
-                .putString("ultima_conexion_lic_v3", ahoraStr)
                 .apply();
-
-        refrescarDatosVistaPerfil();
     }
 
     private void validarCredencialesEnNubeOLocal(final String usrInput, final String clvInput, final boolean recordarChecked, final boolean esChequeoSilencioso) {
         final String miDeviceId = obtenerDeviceIdUnico();
 
         if (clvInput.equals(CLAVE_MAESTRA_VENDEDOR)) {
-            guardarDatosExitoLoginLicencia(usrInput, clvInput, recordarChecked, miDeviceId, "");
+            guardarDatosExitoLoginLicencia(usrInput, clvInput, recordarChecked, miDeviceId);
             if (loginClienteOverlay != null) loginClienteOverlay.setVisibility(View.GONE);
-            if (contenedorBarraFlotante != null) contenedorBarraFlotante.setVisibility(View.VISIBLE);
             if (!esChequeoSilencioso) {
                 Toast.makeText(this, "Dispositivo autorizado con Clave Maestra", Toast.LENGTH_SHORT).show();
             }
@@ -609,7 +650,7 @@ public class MainActivity extends Activity {
             lblEstadoValidacionLic.setTextColor(Color.parseColor("#38BDF8"));
         }
 
-        new Thread(() -> {
+        poolRedRapida.execute(() -> {
             String tokenGh = decodificarTokenGitHub();
             boolean verificadoEnNube = false;
 
@@ -618,8 +659,8 @@ public class MainActivity extends Activity {
                     String apiUrl = "https://api.github.com/repos/" + GH_REPO_OWNER + "/" + GH_REPO_NAME + "/contents/licencias.json";
                     HttpURLConnection conn = (HttpURLConnection) new URL(apiUrl).openConnection(Proxy.NO_PROXY);
                     conn.setUseCaches(false);
-                    conn.setConnectTimeout(7000);
-                    conn.setReadTimeout(7000);
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(6000);
                     conn.setRequestMethod("GET");
                     conn.setRequestProperty("Accept", "application/vnd.github.v3+json");
                     if (!tokenGh.isEmpty()) {
@@ -663,14 +704,12 @@ public class MainActivity extends Activity {
                             return;
                         }
 
-                        boolean estaActivo = usuarioEncontrado.optBoolean("activo", true);
-                        if (!estaActivo) {
+                        if (!usuarioEncontrado.optBoolean("activo", true)) {
                             mostrarAlertaCuentaDesactivada("Esta cuenta ha sido desactivada. Tu sesión ya no es válida.");
                             return;
                         }
 
-                        String claveReal = usuarioEncontrado.optString("clave", "");
-                        if (!claveReal.equals(clvInput)) {
+                        if (!usuarioEncontrado.optString("clave", "").equals(clvInput)) {
                             runOnUiThread(() -> {
                                 if (lblEstadoValidacionLic != null) lblEstadoValidacionLic.setVisibility(View.GONE);
                                 if (esChequeoSilencioso) {
@@ -693,8 +732,6 @@ public class MainActivity extends Activity {
                             return;
                         }
 
-                        final String fechaCreacionNube = usuarioEncontrado.optString("fecha", "");
-
                         if (deviceRegistrado.equalsIgnoreCase("LIBRE") && !tokenGh.isEmpty() && !shaArchivo.isEmpty()) {
                             try {
                                 usuarioEncontrado.put("device", miDeviceId);
@@ -706,8 +743,8 @@ public class MainActivity extends Activity {
                                 bodyPut.put("sha", shaArchivo);
 
                                 HttpURLConnection putConn = (HttpURLConnection) new URL(apiUrl).openConnection(Proxy.NO_PROXY);
-                                putConn.setConnectTimeout(7000);
-                                putConn.setReadTimeout(7000);
+                                putConn.setConnectTimeout(6000);
+                                putConn.setReadTimeout(6000);
                                 putConn.setRequestMethod("PUT");
                                 putConn.setDoOutput(true);
                                 putConn.setRequestProperty("Accept", "application/vnd.github.v3+json");
@@ -724,14 +761,9 @@ public class MainActivity extends Activity {
                         runOnUiThread(() -> {
                             if (lblEstadoValidacionLic != null) lblEstadoValidacionLic.setVisibility(View.GONE);
                             if (!esChequeoSilencioso) {
-                                guardarDatosExitoLoginLicencia(usrInput, clvInput, recordarChecked, miDeviceId, fechaCreacionNube);
-                            } else if (!fechaCreacionNube.isEmpty()) {
-                                prefs.edit().putString("fecha_creacion_lic_v3", fechaCreacionNube).apply();
-                                refrescarDatosVistaPerfil();
+                                guardarDatosExitoLoginLicencia(usrInput, clvInput, recordarChecked, miDeviceId);
                             }
                             if (loginClienteOverlay != null) loginClienteOverlay.setVisibility(View.GONE);
-                            if (contenedorBarraFlotante != null) contenedorBarraFlotante.setVisibility(View.VISIBLE);
-                            handler.postDelayed(this::actualizarEfectoBlurBarraGlass, 100);
                         });
                         return;
                     }
@@ -757,13 +789,11 @@ public class MainActivity extends Activity {
                         return;
                     }
 
-                    guardarDatosExitoLoginLicencia(usrInput, clvInput, recordarChecked, miDeviceId, "");
+                    guardarDatosExitoLoginLicencia(usrInput, clvInput, recordarChecked, miDeviceId);
                     if (loginClienteOverlay != null) loginClienteOverlay.setVisibility(View.GONE);
-                    if (contenedorBarraFlotante != null) contenedorBarraFlotante.setVisibility(View.VISIBLE);
-                    handler.postDelayed(this::actualizarEfectoBlurBarraGlass, 100);
                 });
             }
-        }).start();
+        });
     }
 
     private LinearLayout construirOverlayLoginCliente() {
@@ -781,6 +811,12 @@ public class MainActivity extends Activity {
         overlay.setElevation(dp(90));
         overlay.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Si ya está recordado, entra directo al bot sin bloquear la pantalla y verifica en segundo plano
+        if (yaRecordado && !usrGuardado.isEmpty() && !clvGuardada.isEmpty()) {
+            overlay.setVisibility(View.GONE);
+            validarCredencialesEnNubeOLocal(usrGuardado, clvGuardada, true, true);
+        }
 
         LinearLayout cardLogin = new LinearLayout(this);
         cardLogin.setOrientation(LinearLayout.VERTICAL);
@@ -829,9 +865,7 @@ public class MainActivity extends Activity {
         edtUserLicGlobal.setSingleLine(true);
         edtUserLicGlobal.setBackground(fondoRedondeadoConBorde("#0B0F19", "#334155", 10, 1));
         edtUserLicGlobal.setPadding(dp(12), dp(8), dp(12), dp(8));
-        if (yaRecordado && !usrGuardado.isEmpty()) {
-            edtUserLicGlobal.setText(usrGuardado);
-        }
+        if (yaRecordado && !usrGuardado.isEmpty()) edtUserLicGlobal.setText(usrGuardado);
         LinearLayout.LayoutParams lpInput = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
         lpInput.setMargins(0, 0, 0, dp(10));
@@ -851,9 +885,7 @@ public class MainActivity extends Activity {
         edtPassLicGlobal.setTransformationMethod(PasswordTransformationMethod.getInstance());
         edtPassLicGlobal.setBackground(fondoRedondeadoConBorde("#0B0F19", "#334155", 10, 1));
         edtPassLicGlobal.setPadding(dp(12), dp(8), dp(12), dp(8));
-        if (yaRecordado && !clvGuardada.isEmpty()) {
-            edtPassLicGlobal.setText(clvGuardada);
-        }
+        if (yaRecordado && !clvGuardada.isEmpty()) edtPassLicGlobal.setText(clvGuardada);
 
         btnOjoLicGlobal = crearBotonConIcono("EYE_OFF", "", "#1E293B", "#F8FAFC", 12, null);
         btnOjoLicGlobal.setOnClickListener(v -> toggleCampoOjo(edtPassLicGlobal, btnOjoLicGlobal));
@@ -898,41 +930,15 @@ public class MainActivity extends Activity {
         return overlay;
     }
 
-    private void cerrarSesionDeLicenciaActual() {
-        detenerTodasLasCuentasSilencioso();
-        boolean recordar = prefs.getBoolean("sesion_cliente_recordada_v3", true);
-        String uGuardado = prefs.getString("usr_licencia_activa_v3", "");
-        String cGuardada = prefs.getString("clv_licencia_activa_v3", "");
-
-        if (edtUserLicGlobal != null) {
-            edtUserLicGlobal.setText(recordar ? uGuardado : "");
-        }
-        if (edtPassLicGlobal != null) {
-            edtPassLicGlobal.setText(recordar ? cGuardada : "");
-            edtPassLicGlobal.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            edtPassLicGlobal.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        }
-        if (btnOjoLicGlobal != null) {
-            btnOjoLicGlobal.setBackground(fondoRedondeado("#1E293B", 6));
-            ponerIconoYTexto(btnOjoLicGlobal, crearIconoVectorial("EYE_OFF", "#F8FAFC", 14), "");
-        }
-        if (contenedorBarraFlotante != null) {
-            contenedorBarraFlotante.setVisibility(View.GONE);
-        }
-        if (loginClienteOverlay != null) {
-            loginClienteOverlay.setVisibility(View.VISIBLE);
-        }
-    }
-
     // =========================================================================================
-    // MONTO DE COMPRA INDEPENDIENTE POR CUENTA
+    // MONTO DE COMPRA INDEPENDIENTE POR CUENTA (500$ POR DEFECTO)
     // =========================================================================================
     private boolean esMontoValido(int valor) {
         return valor >= MONTO_MINIMO && valor <= MONTO_MAXIMO && (valor % MONTO_PASO == 0);
     }
 
     private String obtenerMontoCuentaFormateado(SesionBot s) {
-        int m = (s != null && esMontoValido(s.montoCompra)) ? s.montoCompra : 500;
+        int m = (s != null && esMontoValido(s.montoCompra)) ? s.montoCompra : MONTO_DEFECTO;
         return m + ",00";
     }
 
@@ -951,19 +957,19 @@ public class MainActivity extends Activity {
         if (s.btnMontoMini != null) {
             s.btnMontoMini.setText(nuevoMonto + "$");
         }
-        logCuenta(s, "[MONTO] Monto de compra configurado en: " + obtenerMontoCuentaFormateado(s) + " $");
-    }
-
-    private void mostrarPopupMontoCuenta(final SesionBot s) {
-        if (s == null || !s.activa) return;
-        mostrarPopupMontoGenerico(s.usuario, s.nombreMostrado(), s.montoCompra, (valor) -> actualizarMontoCuenta(s, valor));
+        logCuenta(s, "[MONTO] Monto configurado en: " + obtenerMontoCuentaFormateado(s) + " $");
     }
 
     private interface MontoCallback {
         void onMontoGuardado(int nuevoMonto);
     }
 
-    private void mostrarPopupMontoGenerico(final String usrClave, final String nombreMostrar, final int montoInicial, final MontoCallback callback) {
+    private void mostrarPopupMontoCuenta(final SesionBot s) {
+        if (s == null || !s.activa) return;
+        mostrarPopupMontoGenerico(s.nombreMostrado(), s.montoCompra, (valor) -> actualizarMontoCuenta(s, valor));
+    }
+
+    private void mostrarPopupMontoGenerico(final String nombreMostrar, final int montoInicial, final MontoCallback callback) {
         AlertDialog.Builder builder = new AlertDialog.Builder(this);
 
         LinearLayout layout = new LinearLayout(this);
@@ -987,7 +993,7 @@ public class MainActivity extends Activity {
         edtMonto.setTypeface(null, Typeface.BOLD);
         edtMonto.setGravity(Gravity.CENTER);
         edtMonto.setInputType(InputType.TYPE_CLASS_NUMBER);
-        edtMonto.setText(String.valueOf(esMontoValido(montoInicial) ? montoInicial : 500));
+        edtMonto.setText(String.valueOf(esMontoValido(montoInicial) ? montoInicial : MONTO_DEFECTO));
         edtMonto.setSelection(edtMonto.getText().length());
         edtMonto.setBackground(fondoRedondeadoConBorde("#27272A", "#3F3F46", 8, 1));
         edtMonto.setPadding(dp(10), dp(10), dp(10), dp(10));
@@ -1068,7 +1074,7 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================================
-    // UTILIDADES VISUALES, TEMAS, BARRA GLASS, VIBRACIÓN Y ALERTAS DE AUDIO
+    // UTILIDADES VISUALES, ICONOS Y ALERTAS SONORAS/HÁPTICAS
     // =========================================================================================
     private int dp(int val) {
         return (int) TypedValue.applyDimension(
@@ -1097,84 +1103,6 @@ public class MainActivity extends Activity {
         return gd;
     }
 
-    private GradientDrawable fondoCristalIphone(boolean esTemaClaro) {
-        GradientDrawable gd = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                esTemaClaro
-                        ? new int[]{Color.parseColor("#CCFFFFFF"), Color.parseColor("#B0E2E8F0")}
-                        : new int[]{Color.parseColor("#8820222A"), Color.parseColor("#9812141A")}
-        );
-        gd.setCornerRadius(dp(22));
-        gd.setStroke(dp(1), Color.parseColor(esTemaClaro ? "#99CBD5E1" : "#33FFFFFF"));
-        return gd;
-    }
-
-    private GradientDrawable fondoCapsulaActivaGlass(boolean esTemaClaro) {
-        GradientDrawable gd = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                esTemaClaro
-                        ? new int[]{Color.parseColor("#CC0284C7"), Color.parseColor("#AA0369A1")}
-                        : new int[]{Color.parseColor("#42FFFFFF"), Color.parseColor("#24FFFFFF")}
-        );
-        gd.setCornerRadius(dp(16));
-        gd.setStroke(dp(1), Color.parseColor(esTemaClaro ? "#88FFFFFF" : "#48FFFFFF"));
-        return gd;
-    }
-
-    private String colFondoApp() {
-        if (temaActual == 1) return "#081226";
-        if (temaActual == 2) return "#F1F5F9";
-        return "#0F1115";
-    }
-
-    private String colFondoTarjeta() {
-        if (temaActual == 1) return "#102142";
-        if (temaActual == 2) return "#FFFFFF";
-        return "#18181B";
-    }
-
-    private String colFondoSubPanel() {
-        if (temaActual == 1) return "#162C56";
-        if (temaActual == 2) return "#E2E8F0";
-        return "#27272A";
-    }
-
-    private String colBordeTarjeta() {
-        if (temaActual == 1) return "#2563EB";
-        if (temaActual == 2) return "#CBD5E1";
-        return "#2E3035";
-    }
-
-    private String colAcentoTema() {
-        if (temaActual == 1) return "#4F46E5";
-        if (temaActual == 2) return "#0284C7";
-        return "#0284C7";
-    }
-
-    private String colTextoPrimario() {
-        if (temaActual == 2) return "#0F172A";
-        if (temaActual == 1) return "#F8FAFC";
-        return "#F4F4F5";
-    }
-
-    private String colTextoSecundario() {
-        if (temaActual == 2) return "#475569";
-        if (temaActual == 1) return "#93C5FD";
-        return "#A1A1AA";
-    }
-
-    private String colFondoConsola() {
-        if (temaActual == 2) return "#F8FAFC";
-        if (temaActual == 1) return "#060D1D";
-        return "#1E2022";
-    }
-
-    private String colTextoConsola() {
-        if (temaActual == 2) return "#0F172A";
-        if (temaActual == 1) return "#7DD3FC";
-        return "#4ADE80";
-    }
-
     private Drawable crearDrawableBarraCarga(String bgHex, String fgHex) {
         ColorDrawable bgTrack = new ColorDrawable(Color.parseColor(bgHex));
         ClipDrawable fgProg = new ClipDrawable(new ColorDrawable(Color.parseColor(fgHex)), Gravity.START, ClipDrawable.HORIZONTAL);
@@ -1184,24 +1112,10 @@ public class MainActivity extends Activity {
         return progressLayer;
     }
 
-    private String textoNivelVibracion(int nivel) {
-        if (nivel <= 0) return "Apagado (0%)";
-        if (nivel <= 30) return "Bajo (" + nivel + "%)";
-        if (nivel <= 70) return "Medio (" + nivel + "%)";
-        if (nivel < 100) return "Alto (" + nivel + "%)";
-        return "Máximo (100%)";
-    }
-
     private void vibrarDispositivo(boolean esCompraExitosa) {
-        if (intensidadVibracion <= 0) return;
         runOnUiThread(() -> {
-            int amp = Math.max(1, Math.min(255, (int) ((intensidadVibracion / 100f) * 255f)));
-            long duracionBase = esCompraExitosa
-                    ? (60L + (long) (intensidadVibracion * 2.2f))
-                    : (25L + (long) (intensidadVibracion * 1.3f));
-
             try {
-                if (frameRoot != null && intensidadVibracion >= 20) {
+                if (frameRoot != null) {
                     frameRoot.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
                             HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
                 }
@@ -1209,16 +1123,15 @@ public class MainActivity extends Activity {
             try {
                 Vibrator vib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
                 if (vib != null && vib.hasVibrator()) {
+                    long dur = esCompraExitosa ? 240L : 130L;
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         if (esCompraExitosa) {
-                            vib.vibrate(VibrationEffect.createWaveform(
-                                    new long[]{0, duracionBase / 2, 55, duracionBase},
-                                    new int[]{0, amp, 0, amp}, -1));
+                            vib.vibrate(VibrationEffect.createWaveform(new long[]{0, 120, 55, 240}, new int[]{0, 220, 0, 220}, -1));
                         } else {
-                            vib.vibrate(VibrationEffect.createOneShot(duracionBase, amp));
+                            vib.vibrate(VibrationEffect.createOneShot(dur, 210));
                         }
                     } else {
-                        vib.vibrate(duracionBase);
+                        vib.vibrate(dur);
                     }
                 }
             } catch (Exception ignored) {}
@@ -1227,8 +1140,7 @@ public class MainActivity extends Activity {
 
     private void sonarAlertaOrdinaria() {
         vibrarDispositivo(false);
-        if (!alertaOrdinariaActiva) return;
-        new Thread(() -> {
+        poolRedRapida.execute(() -> {
             try {
                 ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_ALARM, 100);
                 for (int i = 0; i < 2; i++) {
@@ -1237,31 +1149,28 @@ public class MainActivity extends Activity {
                 }
                 tg.release();
             } catch (Exception ignored) {}
-        }).start();
+        });
     }
 
     private void sonarAlertaCompraExitosa() {
         vibrarDispositivo(true);
-        if (!alertaCompraActiva) return;
-        new Thread(() -> {
+        poolRedRapida.execute(() -> {
             try {
                 int sampleRate = 44100;
                 int durMs = 680;
                 int numSamples = (sampleRate * durMs) / 1000;
                 short[] buffer = new short[numSamples];
-
                 java.util.Random rng = new java.util.Random(777);
                 for (int i = 0; i < numSamples; i++) {
                     double t = (double) i / sampleRate;
-                    double val = 0;
-
+                    double val;
                     if (t < 0.085) {
                         double envCha = Math.exp(-t * 42.0);
                         double noise = (rng.nextDouble() * 2.0 - 1.0) * 0.45;
                         double lever = 0.40 * Math.sin(2.0 * Math.PI * 1480.0 * t)
                                 + 0.35 * Math.sin(2.0 * Math.PI * 2960.0 * t);
                         val = (noise + lever) * envCha;
-                    } else if (t >= 0.085 && t < 0.115) {
+                    } else if (t < 0.115) {
                         double tc = t - 0.085;
                         val = 0.65 * Math.sin(2.0 * Math.PI * 3520.0 * tc) * Math.exp(-tc * 55.0);
                     } else {
@@ -1273,13 +1182,11 @@ public class MainActivity extends Activity {
                                 + 0.14 * Math.sin(2.0 * Math.PI * 6380.0 * tb) * envShimmer
                                 + 0.10 * Math.sin(2.0 * Math.PI * 7911.0 * tb) * envShimmer;
                     }
-
                     int pcm = (int) (val * 29500);
                     if (pcm > 32767) pcm = 32767;
                     if (pcm < -32768) pcm = -32768;
                     buffer[i] = (short) pcm;
                 }
-
                 AudioTrack track;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     track = new AudioTrack.Builder()
@@ -1305,344 +1212,9 @@ public class MainActivity extends Activity {
                 Thread.sleep(durMs + 60);
                 track.release();
             } catch (Exception ignored) {}
-        }).start();
-    }
-
-    private Bitmap crearAvatarCircularPerfil() {
-        int s = dp(92);
-        Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(bmp);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        float cx = s / 2f;
-        float cy = s / 2f;
-        float r = (s / 2f) - dp(3);
-
-        RadialGradient bgGrad = new RadialGradient(
-                cx, cy - dp(8), r,
-                new int[]{Color.parseColor("#1E3A8A"), Color.parseColor("#0F172A")},
-                null, Shader.TileMode.CLAMP
-        );
-        p.setStyle(Paint.Style.FILL);
-        p.setShader(bgGrad);
-        c.drawCircle(cx, cy, r, p);
-        p.setShader(null);
-
-        Path clipCircle = new Path();
-        clipCircle.addCircle(cx, cy, r - dp(2), Path.Direction.CW);
-        c.save();
-        c.clipPath(clipCircle);
-
-        p.setColor(Color.parseColor("#38BDF8"));
-        c.drawCircle(cx, s * 0.36f, s * 0.16f, p);
-        c.drawOval(new RectF(s * 0.20f, s * 0.58f, s * 0.80f, s * 1.06f), p);
-        c.restore();
-
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(dp(2));
-        p.setColor(Color.parseColor("#38BDF8"));
-        c.drawCircle(cx, cy, r, p);
-
-        return bmp;
-    }
-
-    private Bitmap crearImagenPreviewTema(int tipoTema, boolean seleccionado) {
-        int w = dp(92);
-        int h = dp(86);
-        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(bmp);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        String bgHex = (tipoTema == 0) ? "#121318" : (tipoTema == 1 ? "#0A1936" : "#F1F5F9");
-        String cardHex = (tipoTema == 0) ? "#1E2028" : (tipoTema == 1 ? "#152C5B" : "#FFFFFF");
-        String bar1Hex = (tipoTema == 0) ? "#E4E4E7" : (tipoTema == 1 ? "#E2E8F0" : "#334155");
-        String pillGreen = (tipoTema == 0) ? "#34D399" : (tipoTema == 1 ? "#38BDF8" : "#0284C7");
-        String pillAccent = (tipoTema == 0) ? "#818CF8" : (tipoTema == 1 ? "#6366F1" : "#94A3B8");
-
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(Color.parseColor(bgHex));
-        c.drawRoundRect(new RectF(0, 0, w, h), dp(12), dp(12), p);
-
-        if (tipoTema == 1) {
-            Paint pGlow = new Paint(Paint.ANTI_ALIAS_FLAG);
-            RadialGradient rg = new RadialGradient(w * 0.75f, h * 0.25f, w * 0.6f,
-                    new int[]{Color.parseColor("#4438BDF8"), Color.TRANSPARENT}, null, Shader.TileMode.CLAMP);
-            pGlow.setShader(rg);
-            c.drawRoundRect(new RectF(0, 0, w, h), dp(12), dp(12), pGlow);
-        }
-
-        p.setColor(Color.parseColor(cardHex));
-        c.drawRoundRect(new RectF(dp(8), dp(10), w - dp(8), h - dp(18)), dp(8), dp(8), p);
-
-        p.setColor(Color.parseColor(pillAccent));
-        c.drawCircle(dp(15), dp(19), dp(3), p);
-        p.setColor(Color.parseColor(bar1Hex));
-        c.drawRoundRect(new RectF(dp(22), dp(16), w * 0.62f, dp(22)), dp(3), dp(3), p);
-
-        p.setColor(Color.parseColor(pillGreen));
-        c.drawRoundRect(new RectF(dp(13), dp(29), w * 0.56f, dp(36)), dp(3), dp(3), p);
-
-        p.setColor(Color.parseColor(bar1Hex));
-        p.setAlpha(180);
-        c.drawRoundRect(new RectF(dp(13), dp(42), w * 0.50f, dp(47)), dp(2), dp(2), p);
-        p.setAlpha(255);
-
-        p.setColor(Color.parseColor(pillAccent));
-        c.drawCircle(dp(15), dp(56), dp(2), p);
-        c.drawRoundRect(new RectF(dp(20), dp(53), w * 0.54f, dp(59)), dp(3), dp(3), p);
-
-        if (seleccionado) {
-            float rChk = dp(8);
-            float cx = w - dp(12);
-            float cy = dp(12);
-            p.setColor(Color.parseColor(tipoTema == 1 ? "#38BDF8" : "#6366F1"));
-            c.drawCircle(cx, cy, rChk, p);
-
-            p.setStyle(Paint.Style.STROKE);
-            p.setColor(Color.WHITE);
-            p.setStrokeWidth(dp(2));
-            p.setStrokeCap(Paint.Cap.ROUND);
-            p.setStrokeJoin(Paint.Join.ROUND);
-            Path chk = new Path();
-            chk.moveTo(cx - dp(3), cy);
-            chk.lineTo(cx - dp(1), cy + dp(3));
-            chk.lineTo(cx + dp(4), cy - dp(3));
-            c.drawPath(chk, p);
-        }
-
-        return bmp;
-    }
-
-    private Bitmap crearImagenPreviewBarraGlass(boolean activa) {
-        int w = dp(78);
-        int h = dp(52);
-        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(bmp);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(Color.parseColor("#0D1017"));
-        c.drawRoundRect(new RectF(0, 0, w, h), dp(12), dp(12), p);
-
-        RadialGradient gVerde = new RadialGradient(w * 0.35f, h * 0.55f, dp(20),
-                new int[]{Color.parseColor("#6622C55E"), Color.TRANSPARENT}, null, Shader.TileMode.CLAMP);
-        p.setShader(gVerde);
-        c.drawCircle(w * 0.35f, h * 0.55f, dp(20), p);
-
-        RadialGradient gAzul = new RadialGradient(w * 0.68f, h * 0.45f, dp(20),
-                new int[]{Color.parseColor("#6638BDF8"), Color.TRANSPARENT}, null, Shader.TileMode.CLAMP);
-        p.setShader(gAzul);
-        c.drawCircle(w * 0.68f, h * 0.45f, dp(20), p);
-        p.setShader(null);
-
-        RectF rBar = new RectF(dp(6), dp(16), w - dp(6), h - dp(6));
-        LinearGradient frostGrad = new LinearGradient(
-                0, rBar.top, 0, rBar.bottom,
-                new int[]{Color.parseColor("#CC222530"), Color.parseColor("#DD14161D")},
-                null, Shader.TileMode.CLAMP
-        );
-        p.setShader(frostGrad);
-        c.drawRoundRect(rBar, dp(14), dp(14), p);
-        p.setShader(null);
-
-        p.setColor(Color.parseColor("#40FFFFFF"));
-        c.drawRoundRect(new RectF(dp(9), dp(19), dp(26), h - dp(9)), dp(10), dp(10), p);
-
-        float[] posX = {dp(18), dp(32), dp(46), dp(60)};
-        for (int i = 0; i < 4; i++) {
-            p.setColor(i == 0 ? Color.WHITE : Color.parseColor("#CBD5E1"));
-            p.setAlpha(i == 0 ? 255 : 185);
-            c.drawCircle(posX[i], rBar.centerY(), dp(3), p);
-        }
-        p.setAlpha(255);
-
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(dp(1));
-        p.setColor(Color.parseColor(activa ? "#38BDF8" : "#44FFFFFF"));
-        c.drawRoundRect(rBar, dp(14), dp(14), p);
-
-        return bmp;
-    }
-
-    private void actualizarEfectoBlurBarraGlass() {
-        if (!barraGlassActiva || imgFondoBlurGlass == null || contenedorBarraFlotante == null || barraFlotante == null || mainVertical == null) {
-            if (imgFondoBlurGlass != null) imgFondoBlurGlass.setVisibility(View.GONE);
-            return;
-        }
-        if (contenedorBarraFlotante.getVisibility() != View.VISIBLE || barraOcultaActualmente) return;
-
-        long ahora = System.currentTimeMillis();
-        if (ahora - ultimoRenderGlassMs < 75) return;
-        ultimoRenderGlassMs = ahora;
-
-        int barW = barraFlotante.getWidth();
-        int barH = barraFlotante.getHeight();
-        if (barW <= 0 || barH <= 0) return;
-
-        try {
-            int scale = 6;
-            int wSmall = Math.max(16, barW / scale);
-            int hSmall = Math.max(8, barH / scale);
-
-            Bitmap bmpSmall = Bitmap.createBitmap(wSmall, hSmall, Bitmap.Config.ARGB_8888);
-            Canvas cSmall = new Canvas(bmpSmall);
-            cSmall.scale(1f / scale, 1f / scale);
-            cSmall.translate(-contenedorBarraFlotante.getLeft(), -contenedorBarraFlotante.getTop());
-            mainVertical.draw(cSmall);
-
-            Bitmap blurred = desenfocarBitmapRapido(bmpSmall, 4);
-            Canvas cFrost = new Canvas(blurred);
-            cFrost.drawColor(Color.parseColor(temaActual == 2 ? "#CCF1F5F9" : "#B814161E"));
-
-            Bitmap finalGlass = crearBitmapRedondeado(blurred, barW, barH, dp(22));
-            ViewGroup.LayoutParams lpBlur = imgFondoBlurGlass.getLayoutParams();
-            if (lpBlur.width != barW || lpBlur.height != barH) {
-                lpBlur.width = barW;
-                lpBlur.height = barH;
-                imgFondoBlurGlass.setLayoutParams(lpBlur);
-            }
-            imgFondoBlurGlass.setVisibility(View.VISIBLE);
-            imgFondoBlurGlass.setImageBitmap(finalGlass);
-        } catch (Throwable ignored) {}
-    }
-
-    private Bitmap desenfocarBitmapRapido(Bitmap src, int pasadas) {
-        int w = src.getWidth();
-        int h = src.getHeight();
-        int[] pix = new int[w * h];
-        int[] tmp = new int[w * h];
-        src.getPixels(pix, 0, w, 0, 0, w, h);
-
-        for (int p = 0; p < pasadas; p++) {
-            for (int y = 0; y < h; y++) {
-                for (int x = 0; x < w; x++) {
-                    int r = 0, g = 0, b = 0, count = 0;
-                    for (int dx = -2; dx <= 2; dx++) {
-                        int nx = Math.min(w - 1, Math.max(0, x + dx));
-                        int c = pix[y * w + nx];
-                        r += (c >> 16) & 0xFF;
-                        g += (c >> 8) & 0xFF;
-                        b += c & 0xFF;
-                        count++;
-                    }
-                    tmp[y * w + x] = 0xFF000000 | ((r / count) << 16) | ((g / count) << 8) | (b / count);
-                }
-            }
-            for (int y = 0; y < h; y++) {
-                for (int x = 0; x < w; x++) {
-                    int r = 0, g = 0, b = 0, count = 0;
-                    for (int dy = -2; dy <= 2; dy++) {
-                        int ny = Math.min(h - 1, Math.max(0, y + dy));
-                        int c = tmp[ny * w + x];
-                        r += (c >> 16) & 0xFF;
-                        g += (c >> 8) & 0xFF;
-                        b += c & 0xFF;
-                        count++;
-                    }
-                    pix[y * w + x] = 0xFF000000 | ((r / count) << 16) | ((g / count) << 8) | (b / count);
-                }
-            }
-        }
-        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        out.setPixels(pix, 0, w, 0, 0, w, h);
-        return out;
-    }
-
-    private Bitmap crearBitmapRedondeado(Bitmap srcSmall, int targetW, int targetH, float radioPx) {
-        Bitmap scaled = Bitmap.createScaledBitmap(srcSmall, targetW, targetH, true);
-        Bitmap out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(out);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        Path path = new Path();
-        path.addRoundRect(new RectF(0, 0, targetW, targetH), radioPx, radioPx, Path.Direction.CW);
-        c.clipPath(path);
-        c.drawBitmap(scaled, 0, 0, p);
-        return out;
-    }
-
-    private void mostrarUOCultarBarraFlotante(boolean ocultar) {
-        if (contenedorBarraFlotante == null || (loginClienteOverlay != null && loginClienteOverlay.getVisibility() == View.VISIBLE)) return;
-        if (barraOcultaActualmente == ocultar) return;
-        barraOcultaActualmente = ocultar;
-
-        contenedorBarraFlotante.animate().cancel();
-        if (ocultar) {
-            contenedorBarraFlotante.animate()
-                    .translationY(dp(78))
-                    .alpha(0f)
-                    .setDuration(220)
-                    .setInterpolator(new DecelerateInterpolator())
-                    .start();
-        } else {
-            contenedorBarraFlotante.animate()
-                    .translationY(0f)
-                    .alpha(1f)
-                    .setDuration(200)
-                    .setInterpolator(new DecelerateInterpolator())
-                    .withEndAction(this::actualizarEfectoBlurBarraGlass)
-                    .start();
-        }
-    }
-
-    private void conectarAutoOcultadoBarraEnScroll(final ScrollView sv) {
-        if (sv == null) return;
-        sv.getViewTreeObserver().addOnScrollChangedListener(() -> {
-            if (contenedorBarraFlotante == null || (loginClienteOverlay != null && loginClienteOverlay.getVisibility() == View.VISIBLE)) return;
-            long ahora = System.currentTimeMillis();
-            Object tagObj = sv.getTag();
-            int oldY = (tagObj instanceof Integer) ? (Integer) tagObj : sv.getScrollY();
-            int newY = sv.getScrollY();
-            int dy = newY - oldY;
-            sv.setTag(newY);
-
-            long dt = Math.max(1L, ahora - ultimoCambioTiempoScrollMs);
-            ultimoCambioTiempoScrollMs = ahora;
-
-            if (Math.abs(dy) > dp(160)) return;
-
-            float densidad = getResources().getDisplayMetrics().density;
-            float dyDp = dy / Math.max(1f, densidad);
-            float velInstantaneaDpSeg = (dyDp * 1000f) / (float) dt;
-            velocidadScrollSuavizada = (velocidadScrollSuavizada * 0.45f) + (velInstantaneaDpSeg * 0.55f);
-
-            if (newY <= dp(14)) {
-                mostrarUOCultarBarraFlotante(false);
-            } else if (dy > 0) {
-                if (newY > dp(32) && (velocidadScrollSuavizada > 420f || dyDp > 13f)) {
-                    mostrarUOCultarBarraFlotante(true);
-                }
-            } else if (dy < 0) {
-                if (dyDp < -3.5f || velocidadScrollSuavizada < -140f) {
-                    mostrarUOCultarBarraFlotante(false);
-                }
-            }
-
-            if (barraGlassActiva && !barraOcultaActualmente) {
-                actualizarEfectoBlurBarraGlass();
-            }
         });
     }
 
-    private View obtenerVistaPestana(int idx) {
-        switch (idx) {
-            case 0: return vistaPrincipalCuentas;
-            case 1: return vistaHistorialScroll;
-            case 2: return vistaAjustesScroll;
-            case 3: return vistaPerfilScroll;
-            default: return null;
-        }
-    }
-
-    private void actualizarPosicionIndicadorBarra(float posicionContinua) {
-        if (indicadorDeslizanteBarra == null) return;
-        float clamped = Math.max(0f, Math.min(3f, posicionContinua));
-        float pasoPx = dp(71);
-        indicadorDeslizanteBarra.setTranslationX(clamped * pasoPx);
-    }
-
-    // =========================================================================================
-    // MOTOR DE ICONOS VECTORIALES Y LUCES LED NEÓN
-    // =========================================================================================
     private Drawable crearCirculoNeon(boolean encendido, boolean faseBrillante, int sizeDp) {
         int s = dp(sizeDp);
         Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
@@ -1661,45 +1233,34 @@ public class MainActivity extends Activity {
             );
             p.setShader(glow);
             c.drawCircle(cx, cy, rMax, p);
-
             p.setShader(null);
             p.setColor(Color.parseColor("#FF1744"));
             c.drawCircle(cx, cy, rMax * 0.52f, p);
-
-            p.setColor(Color.parseColor("#FF8A80"));
-            c.drawCircle(cx - rMax * 0.12f, cy - rMax * 0.12f, rMax * 0.16f, p);
+        } else if (faseBrillante) {
+            RadialGradient glow = new RadialGradient(
+                    cx, cy, rMax,
+                    new int[]{Color.parseColor("#00FF66"), Color.parseColor("#9900FF66"), Color.TRANSPARENT},
+                    new float[]{0.30f, 0.72f, 1.0f},
+                    Shader.TileMode.CLAMP
+            );
+            p.setShader(glow);
+            c.drawCircle(cx, cy, rMax, p);
+            p.setShader(null);
+            p.setColor(Color.parseColor("#00FF66"));
+            c.drawCircle(cx, cy, rMax * 0.55f, p);
         } else {
-            if (faseBrillante) {
-                RadialGradient glow = new RadialGradient(
-                        cx, cy, rMax,
-                        new int[]{Color.parseColor("#00FF66"), Color.parseColor("#9900FF66"), Color.TRANSPARENT},
-                        new float[]{0.30f, 0.72f, 1.0f},
-                        Shader.TileMode.CLAMP
-                );
-                p.setShader(glow);
-                c.drawCircle(cx, cy, rMax, p);
-
-                p.setShader(null);
-                p.setColor(Color.parseColor("#00FF66"));
-                c.drawCircle(cx, cy, rMax * 0.55f, p);
-
-                p.setColor(Color.parseColor("#CCFF90"));
-                c.drawCircle(cx - rMax * 0.12f, cy - rMax * 0.12f, rMax * 0.18f, p);
-            } else {
-                RadialGradient glowDim = new RadialGradient(
-                        cx, cy, rMax,
-                        new int[]{Color.parseColor("#1B5E20"), Color.parseColor("#3300E676"), Color.TRANSPARENT},
-                        new float[]{0.2f, 0.55f, 1.0f},
-                        Shader.TileMode.CLAMP
-                );
-                p.setShader(glowDim);
-                c.drawCircle(cx, cy, rMax * 0.85f, p);
-
-                p.setShader(null);
-                p.setColor(Color.parseColor("#00C853"));
-                p.setAlpha(115);
-                c.drawCircle(cx, cy, rMax * 0.44f, p);
-            }
+            RadialGradient glowDim = new RadialGradient(
+                    cx, cy, rMax,
+                    new int[]{Color.parseColor("#1B5E20"), Color.parseColor("#3300E676"), Color.TRANSPARENT},
+                    new float[]{0.2f, 0.55f, 1.0f},
+                    Shader.TileMode.CLAMP
+            );
+            p.setShader(glowDim);
+            c.drawCircle(cx, cy, rMax * 0.85f, p);
+            p.setShader(null);
+            p.setColor(Color.parseColor("#00C853"));
+            p.setAlpha(115);
+            c.drawCircle(cx, cy, rMax * 0.44f, p);
         }
 
         BitmapDrawable bd = new BitmapDrawable(getResources(), bmp);
@@ -1712,10 +1273,8 @@ public class MainActivity extends Activity {
         Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        int col = Color.parseColor(colorHex);
-        p.setColor(col);
-        float st = Math.max(1.8f, s * 0.11f);
-        p.setStrokeWidth(st);
+        p.setColor(Color.parseColor(colorHex));
+        p.setStrokeWidth(Math.max(1.8f, s * 0.11f));
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
 
@@ -1739,48 +1298,6 @@ public class MainActivity extends Activity {
                 Path arc2 = new Path();
                 arc2.addArc(new RectF(s * 0.50f, s * 0.58f, s * 0.88f, s * 0.95f), 200, 160);
                 c.drawPath(arc2, p);
-                break;
-            }
-            case "PROFILE": {
-                p.setStyle(Paint.Style.STROKE);
-                c.drawCircle(s * 0.50f, s * 0.33f, s * 0.18f, p);
-                Path shoulders = new Path();
-                shoulders.addArc(new RectF(s * 0.18f, s * 0.56f, s * 0.82f, s * 0.96f), 180, 180);
-                c.drawPath(shoulders, p);
-                break;
-            }
-            case "HISTORY": {
-                p.setStyle(Paint.Style.STROKE);
-                c.drawCircle(s * 0.50f, s * 0.50f, s * 0.34f, p);
-                c.drawLine(s * 0.50f, s * 0.30f, s * 0.50f, s * 0.50f, p);
-                c.drawLine(s * 0.50f, s * 0.50f, s * 0.66f, s * 0.60f, p);
-                break;
-            }
-            case "SETTINGS": {
-                p.setStyle(Paint.Style.STROKE);
-                c.drawCircle(s * 0.50f, s * 0.50f, s * 0.16f, p);
-                c.drawCircle(s * 0.50f, s * 0.50f, s * 0.32f, p);
-                for (int a = 0; a < 360; a += 45) {
-                    double rad = Math.toRadians(a);
-                    float x1 = s * 0.50f + (float) Math.cos(rad) * (s * 0.28f);
-                    float y1 = s * 0.50f + (float) Math.sin(rad) * (s * 0.28f);
-                    float x2 = s * 0.50f + (float) Math.cos(rad) * (s * 0.40f);
-                    float y2 = s * 0.50f + (float) Math.sin(rad) * (s * 0.40f);
-                    c.drawLine(x1, y1, x2, y2, p);
-                }
-                break;
-            }
-            case "LOGOUT": {
-                p.setStyle(Paint.Style.STROKE);
-                Path door = new Path();
-                door.moveTo(s * 0.48f, s * 0.18f);
-                door.lineTo(s * 0.22f, s * 0.18f);
-                door.lineTo(s * 0.22f, s * 0.82f);
-                door.lineTo(s * 0.48f, s * 0.82f);
-                c.drawPath(door, p);
-                c.drawLine(s * 0.36f, s * 0.50f, s * 0.82f, s * 0.50f, p);
-                c.drawLine(s * 0.64f, s * 0.32f, s * 0.82f, s * 0.50f, p);
-                c.drawLine(s * 0.64f, s * 0.68f, s * 0.82f, s * 0.50f, p);
                 break;
             }
             case "EYE": {
@@ -1827,8 +1344,7 @@ public class MainActivity extends Activity {
             }
             case "STOP": {
                 p.setStyle(Paint.Style.FILL);
-                RectF r = new RectF(s * 0.22f, s * 0.22f, s * 0.78f, s * 0.78f);
-                c.drawRoundRect(r, s * 0.12f, s * 0.12f, p);
+                c.drawRoundRect(new RectF(s * 0.22f, s * 0.22f, s * 0.78f, s * 0.78f), s * 0.12f, s * 0.12f, p);
                 break;
             }
             case "BACK": {
@@ -1923,10 +1439,8 @@ public class MainActivity extends Activity {
 
         p.setColor(Color.parseColor("#F9B218"));
         c.drawPath(pathAmarillo, p);
-
         p.setColor(Color.parseColor("#008FD5"));
         c.drawPath(pathAzul, p);
-
         c.save();
         c.clipPath(pathAzul);
         p.setColor(Color.parseColor("#E41E25"));
@@ -1937,7 +1451,7 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================================
-    // CONSTRUCCIÓN DE INTERFAZ COMPLETA (4 PESTAÑAS + BARRA INFERIOR + LOGIN + SPLASH)
+    // INTERFAZ ÚNICA Y LIGERA (SOLO PANEL PRINCIPAL, SIN BARRAS NI PESTAÑAS EXTRAS)
     // =========================================================================================
     @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
     private void construirInterfazCompleta() {
@@ -1946,13 +1460,13 @@ public class MainActivity extends Activity {
         frameRoot.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        mainVertical = new LinearLayout(this);
-        mainVertical.setOrientation(LinearLayout.VERTICAL);
-        mainVertical.setBackgroundColor(Color.parseColor("#0F1115"));
-        mainVertical.setLayoutParams(new FrameLayout.LayoutParams(
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#0F1115"));
+        root.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 1. BARRA SUPERIOR COMPACTA (Sin botones Dividido / Solo Panel / Solo Banco)
+        // 1. BARRA SUPERIOR COMPACTA
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -1970,12 +1484,8 @@ public class MainActivity extends Activity {
         lpIcon.setMargins(0, 0, dp(8), 0);
         topBar.addView(iconTop, lpIcon);
 
-        lblTituloApp = new TextView(this);
-        lblTituloApp.setText("Vigilante BT");
-        lblTituloApp.setTextColor(Color.parseColor("#F4F4F5"));
-        lblTituloApp.setTextSize(17.5f);
-        lblTituloApp.setTypeface(null, Typeface.BOLD);
-        topBar.addView(lblTituloApp, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView lblTitulo = crearTexto("Vigilante BT", "#F4F4F5", 17.5f, true);
+        topBar.addView(lblTitulo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         badgeEstado = new TextView(this);
         ponerIconoYTexto(badgeEstado, crearCirculoNeon(false, false, 10), "APAGADO");
@@ -1986,148 +1496,13 @@ public class MainActivity extends Activity {
         badgeEstado.setPadding(dp(10), dp(4), dp(10), dp(4));
         badgeEstado.setBackground(fondoRedondeado("#450A0A", 8));
         topBar.addView(badgeEstado);
-        mainVertical.addView(topBar);
+        root.addView(topBar);
 
-        // 2. CONTENEDOR DE PÁGINAS CON ANIMACIÓN DE DESLIZAMIENTO LATERAL
-        final int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
-        contenedorPaginasSwipe = new FrameLayout(this) {
-            @Override
-            public boolean onInterceptTouchEvent(MotionEvent ev) {
-                int action = ev.getActionMasked();
-                if (action == MotionEvent.ACTION_DOWN) {
-                    touchStartX = ev.getRawX();
-                    touchStartY = ev.getRawY();
-                    deslizandoPestanaHorizontal = false;
-                    gestoDescartado = false;
-                    pestanaVecinaSwipe = -1;
-                    if (velocityTrackerSwipe == null) velocityTrackerSwipe = VelocityTracker.obtain();
-                    else velocityTrackerSwipe.clear();
-                    velocityTrackerSwipe.addMovement(ev);
-                } else if (action == MotionEvent.ACTION_MOVE && !gestoDescartado) {
-                    float dx = ev.getRawX() - touchStartX;
-                    float dy = ev.getRawY() - touchStartY;
-                    if (Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(dx)) {
-                        gestoDescartado = true;
-                        return false;
-                    }
-                    if (Math.abs(dx) > touchSlop * 1.5f && Math.abs(dx) > Math.abs(dy) * 1.4f) {
-                        deslizandoPestanaHorizontal = true;
-                        return true;
-                    }
-                }
-                return super.onInterceptTouchEvent(ev);
-            }
-
-            @Override
-            public boolean onTouchEvent(MotionEvent ev) {
-                if (velocityTrackerSwipe == null) velocityTrackerSwipe = VelocityTracker.obtain();
-                velocityTrackerSwipe.addMovement(ev);
-                int action = ev.getActionMasked();
-                int w = Math.max(1, getWidth());
-                float dx = ev.getRawX() - touchStartX;
-
-                if (action == MotionEvent.ACTION_MOVE) {
-                    if ((pestanaInferiorActual == 0 && dx > 0) || (pestanaInferiorActual == 3 && dx < 0)) {
-                        dx = dx * 0.25f;
-                    }
-                    int nuevoVecino = (dx < 0) ? (pestanaInferiorActual + 1) : (dx > 0 ? (pestanaInferiorActual - 1) : -1);
-                    if (nuevoVecino < 0 || nuevoVecino > 3) nuevoVecino = -1;
-
-                    if (pestanaVecinaSwipe != nuevoVecino) {
-                        View viejoVec = obtenerVistaPestana(pestanaVecinaSwipe);
-                        if (viejoVec != null && pestanaVecinaSwipe != pestanaInferiorActual) {
-                            viejoVec.setVisibility(View.GONE);
-                            viejoVec.setTranslationX(0f);
-                        }
-                        pestanaVecinaSwipe = nuevoVecino;
-                        View actVec = obtenerVistaPestana(pestanaVecinaSwipe);
-                        if (actVec != null) {
-                            actVec.setVisibility(View.VISIBLE);
-                            if (pestanaVecinaSwipe == 1) {
-                                reconstruirFiltrosHistorial();
-                                refrescarVistaHistorial();
-                                reconstruirListaComprasExitosas();
-                            } else if (pestanaVecinaSwipe == 3) {
-                                refrescarDatosVistaPerfil();
-                            }
-                        }
-                    }
-
-                    View vistaActual = obtenerVistaPestana(pestanaInferiorActual);
-                    if (vistaActual != null) vistaActual.setTranslationX(dx);
-
-                    View vistaVecina = obtenerVistaPestana(pestanaVecinaSwipe);
-                    if (vistaVecina != null) {
-                        float offsetBase = (pestanaVecinaSwipe > pestanaInferiorActual) ? w : -w;
-                        vistaVecina.setTranslationX(offsetBase + dx);
-                    }
-
-                    actualizarPosicionIndicadorBarra(pestanaInferiorActual - (dx / (float) w));
-                    if (barraGlassActiva) actualizarEfectoBlurBarraGlass();
-                    return true;
-                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    velocityTrackerSwipe.computeCurrentVelocity(1000);
-                    float vx = velocityTrackerSwipe.getXVelocity();
-                    boolean cambiar = false;
-                    int destino = pestanaInferiorActual;
-
-                    if (pestanaVecinaSwipe >= 0 && pestanaVecinaSwipe <= 3) {
-                        if (Math.abs(dx) > w * 0.30f || Math.abs(vx) > 900f) {
-                            if ((dx < 0 && vx <= 200f && pestanaVecinaSwipe > pestanaInferiorActual)
-                                    || (dx > 0 && vx >= -200f && pestanaVecinaSwipe < pestanaInferiorActual)) {
-                                cambiar = true;
-                                destino = pestanaVecinaSwipe;
-                            }
-                        }
-                    }
-
-                    final View vAct = obtenerVistaPestana(pestanaInferiorActual);
-                    final View vVec = obtenerVistaPestana(pestanaVecinaSwipe);
-                    final int destFinal = destino;
-                    final boolean cambiarFinal = cambiar;
-                    float finActX = cambiarFinal ? ((destFinal > pestanaInferiorActual) ? -w : w) : 0f;
-                    float finVecX = cambiarFinal ? 0f : ((pestanaVecinaSwipe > pestanaInferiorActual) ? w : -w);
-
-                    if (vAct != null) {
-                        vAct.animate().translationX(finActX).setDuration(210)
-                                .setInterpolator(new DecelerateInterpolator()).start();
-                    }
-                    if (vVec != null) {
-                        vVec.animate().translationX(finVecX).setDuration(210)
-                                .setInterpolator(new DecelerateInterpolator())
-                                .withEndAction(() -> {
-                                    if (vAct != null) vAct.setTranslationX(0f);
-                                    if (vVec != null) vVec.setTranslationX(0f);
-                                    cambiarPestanaInferior(destFinal);
-                                }).start();
-                    } else {
-                        cambiarPestanaInferior(destFinal);
-                    }
-                    if (indicadorDeslizanteBarra != null) {
-                        indicadorDeslizanteBarra.animate()
-                                .translationX(destFinal * dp(71))
-                                .setDuration(210)
-                                .setInterpolator(new DecelerateInterpolator())
-                                .start();
-                    }
-                    deslizandoPestanaHorizontal = false;
-                    pestanaVecinaSwipe = -1;
-                    return true;
-                }
-                return super.onTouchEvent(ev);
-            }
-        };
-
-        // =========================================================================
-        // PESTAÑA 0: PANEL PRINCIPAL (MISMO DISEÑO ACTUAL, MÁS COMPACTO Y GRANDE)
-        // =========================================================================
-        vistaPrincipalCuentas = new LinearLayout(this);
-        vistaPrincipalCuentas.setOrientation(LinearLayout.VERTICAL);
-
+        // 2. PANEL DE CONTROL COMPACTO
         panelControlContainer = new LinearLayout(this);
         panelControlContainer.setOrientation(LinearLayout.VERTICAL);
         panelControlContainer.setPadding(dp(10), dp(7), dp(10), dp(6));
-        panelControlContainer.setBackground(fondoRedondeado("#18181B", 12));
+        panelControlContainer.setBackground(fondoRedondeadoConBorde("#18181B", "#2E3035", 12, 1));
 
         LinearLayout filaCuenta = new LinearLayout(this);
         filaCuenta.setOrientation(LinearLayout.HORIZONTAL);
@@ -2142,7 +1517,7 @@ public class MainActivity extends Activity {
         filaCuenta.addView(btnOjoPrivacidad, new LinearLayout.LayoutParams(dp(40), dp(34)));
         panelControlContainer.addView(filaCuenta);
 
-        cardTiempos = new LinearLayout(this);
+        LinearLayout cardTiempos = new LinearLayout(this);
         cardTiempos.setOrientation(LinearLayout.VERTICAL);
         cardTiempos.setPadding(dp(8), dp(5), dp(8), dp(5));
         cardTiempos.setBackground(fondoRedondeado("#27272A", 9));
@@ -2150,22 +1525,12 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lpCard.setMargins(0, dp(5), 0, dp(5));
 
-        View.OnTouchListener bloquearSwipeEnSeek = (v, ev) -> {
-            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                v.getParent().requestDisallowInterceptTouchEvent(true);
-            } else if (ev.getActionMasked() == MotionEvent.ACTION_UP || ev.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                v.getParent().requestDisallowInterceptTouchEvent(false);
-            }
-            return false;
-        };
-
         LinearLayout filaRef = new LinearLayout(this);
         filaRef.setGravity(Gravity.CENTER_VERTICAL);
-        lblTRef = crearTexto("Frecuencia Refresco:", "#F4F4F5", 10.5f, true);
+        TextView tRef = crearTexto("Frecuencia Refresco:", "#F4F4F5", 10.5f, true);
         SeekBar sldRef = new SeekBar(this);
         sldRef.setMax(29);
         sldRef.setProgress(2);
-        sldRef.setOnTouchListener(bloquearSwipeEnSeek);
         lblRefrescoVal = crearTexto("3 seg", "#F4F4F5", 10.5f, true);
         lblRefrescoVal.setGravity(Gravity.END);
         sldRef.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -2177,7 +1542,7 @@ public class MainActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
-        filaRef.addView(lblTRef, new LinearLayout.LayoutParams(dp(118), ViewGroup.LayoutParams.WRAP_CONTENT));
+        filaRef.addView(tRef, new LinearLayout.LayoutParams(dp(118), ViewGroup.LayoutParams.WRAP_CONTENT));
         filaRef.addView(sldRef, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         filaRef.addView(lblRefrescoVal, new LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT));
         cardTiempos.addView(filaRef);
@@ -2185,11 +1550,10 @@ public class MainActivity extends Activity {
         LinearLayout filaRel = new LinearLayout(this);
         filaRel.setGravity(Gravity.CENTER_VERTICAL);
         filaRel.setPadding(0, dp(2), 0, 0);
-        lblTRel = crearTexto("Reinicio Sesión:", "#F4F4F5", 10.5f, true);
+        TextView tRel = crearTexto("Reinicio Sesión:", "#F4F4F5", 10.5f, true);
         SeekBar sldRel = new SeekBar(this);
         sldRel.setMax(OPCIONES_MINUTOS.length - 1);
         sldRel.setProgress(3);
-        sldRel.setOnTouchListener(bloquearSwipeEnSeek);
         lblReloginVal = crearTexto("10 min (--:--)", "#F4F4F5", 10f, true);
         lblReloginVal.setGravity(Gravity.END);
         sldRel.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -2201,11 +1565,10 @@ public class MainActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
-        filaRel.addView(lblTRel, new LinearLayout.LayoutParams(dp(118), ViewGroup.LayoutParams.WRAP_CONTENT));
+        filaRel.addView(tRel, new LinearLayout.LayoutParams(dp(118), ViewGroup.LayoutParams.WRAP_CONTENT));
         filaRel.addView(sldRel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         filaRel.addView(lblReloginVal, new LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT));
         cardTiempos.addView(filaRel);
-
         panelControlContainer.addView(cardTiempos, lpCard);
 
         LinearLayout filaBotones = new LinearLayout(this);
@@ -2220,9 +1583,56 @@ public class MainActivity extends Activity {
         filaBotones.addView(btnDetener, lpBtnMando);
         panelControlContainer.addView(filaBotones);
 
-        vistaPrincipalCuentas.addView(panelControlContainer);
+        // Consola desplegable oculta por defecto para que el banco ocupe casi toda la pantalla
+        LinearLayout headerConsola = new LinearLayout(this);
+        headerConsola.setGravity(Gravity.CENTER_VERTICAL);
+        headerConsola.setPadding(0, dp(3), 0, dp(1));
 
-        // NAVEGADOR MULTI-CUENTA (Ocupa todo el espacio restante para ver la página bien grande)
+        TextView lblConsola = crearTexto("Consola", "#A1A1AA", 10.5f, true);
+        lblConsola.setOnClickListener(v -> toggleConsola());
+        headerConsola.addView(lblConsola);
+
+        btnFoldConsola = crearBoton("▲", "#18181B", "#A1A1AA", 9.5f, this::toggleConsola);
+        LinearLayout.LayoutParams lpFold = new LinearLayout.LayoutParams(dp(24), dp(18));
+        lpFold.setMargins(dp(4), 0, 0, 0);
+        headerConsola.addView(btnFoldConsola, lpFold);
+        panelControlContainer.addView(headerConsola);
+
+        consoleWrapper = new FrameLayout(this);
+        consoleWrapper.setVisibility(View.GONE);
+        scrollConsola = new ScrollView(this);
+        scrollConsola.setBackground(fondoRedondeado("#1E2022", 7));
+        scrollConsola.setPadding(dp(7), dp(4), dp(7), dp(4));
+        txtConsola = new TextView(this);
+        txtConsola.setTextColor(Color.parseColor("#4ADE80"));
+        txtConsola.setTextSize(10f);
+        txtConsola.setTypeface(Typeface.MONOSPACE);
+        scrollConsola.addView(txtConsola);
+        consoleWrapper.addView(scrollConsola, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView btnLimpiarCorner = new TextView(this);
+        btnLimpiarCorner.setText("Limpiar");
+        btnLimpiarCorner.setTextColor(Color.parseColor("#A1A1AA"));
+        btnLimpiarCorner.setTextSize(8.5f);
+        btnLimpiarCorner.setTypeface(null, Typeface.BOLD);
+        btnLimpiarCorner.setPadding(dp(6), dp(2), dp(6), dp(2));
+        btnLimpiarCorner.setBackground(fondoRedondeadoConBorde("#27272A", "#3F3F46", 5, 1));
+        btnLimpiarCorner.setOnClickListener(v -> txtConsola.setText(""));
+        FrameLayout.LayoutParams lpLimpiarCorner = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+        lpLimpiarCorner.setMargins(0, dp(3), dp(5), 0);
+        consoleWrapper.addView(btnLimpiarCorner, lpLimpiarCorner);
+
+        panelControlContainer.addView(consoleWrapper, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(72)));
+
+        LinearLayout.LayoutParams lpPanel = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpPanel.setMargins(dp(8), dp(2), dp(8), dp(4));
+        root.addView(panelControlContainer, lpPanel);
+
+        // 3. NAVEGADOR MULTI-CUENTA A PANTALLA COMPLETA RESTANTE
         webViewContainer = new LinearLayout(this);
         webViewContainer.setOrientation(LinearLayout.VERTICAL);
         webViewContainer.setBackground(fondoRedondeadoConBorde("#202124", "#2E3035", 10, 1));
@@ -2300,7 +1710,7 @@ public class MainActivity extends Activity {
         edtUrlBar = new EditText(this);
         edtUrlBar.setSingleLine(true);
         edtUrlBar.setHorizontallyScrolling(true);
-        edtUrlBar.setHint("https://tesoroenlinea.bt.com.ve/lg");
+        edtUrlBar.setHint(URL_LOGIN);
         edtUrlBar.setHintTextColor(Color.parseColor("#9AA0A6"));
         edtUrlBar.setTextColor(Color.parseColor("#E8EAED"));
         edtUrlBar.setTextSize(11f);
@@ -2406,725 +1816,122 @@ public class MainActivity extends Activity {
         webViewContainer.addView(escenarioMultiWeb, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        vistaPrincipalCuentas.addView(webViewContainer);
-        actualizarDistribucionAlturas();
+        LinearLayout.LayoutParams lpWeb = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        lpWeb.setMargins(dp(8), dp(2), dp(8), dp(8));
+        root.addView(webViewContainer, lpWeb);
 
-        contenedorPaginasSwipe.addView(vistaPrincipalCuentas, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        frameRoot.addView(root);
 
-        // =========================================================================
-        // PESTAÑA 1: HISTORIAL DE CONSOLA Y COMPRAS EXITOSAS (INTACTO)
-        // =========================================================================
-        vistaHistorialScroll = new ScrollView(this);
-        vistaHistorialScroll.setFillViewport(true);
-        vistaHistorialScroll.setVerticalScrollBarEnabled(false);
-        vistaHistorialScroll.setVisibility(View.GONE);
-        conectarAutoOcultadoBarraEnScroll(vistaHistorialScroll);
-
-        vistaHistorialContainer = new LinearLayout(this);
-        vistaHistorialContainer.setOrientation(LinearLayout.VERTICAL);
-        vistaHistorialContainer.setPadding(dp(14), dp(6), dp(14), dp(88));
-
-        LinearLayout headerHist = new LinearLayout(this);
-        headerHist.setOrientation(LinearLayout.HORIZONTAL);
-        headerHist.setGravity(Gravity.CENTER_VERTICAL);
-        headerHist.setPadding(0, 0, 0, dp(8));
-
-        LinearLayout colTitHist = new LinearLayout(this);
-        colTitHist.setOrientation(LinearLayout.VERTICAL);
-        lblHistBig = crearTexto("Historial de Consola", "#F4F4F5", 20f, true);
-        lblHistSub = crearTexto("Actividad en tiempo real y registro de compras aprobadas", "#A1A1AA", 11f, false);
-        colTitHist.addView(lblHistBig);
-        colTitHist.addView(lblHistSub);
-        headerHist.addView(colTitHist, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        btnLimpiarHist = crearBoton("Limpiar", "#27272A", "#E4E4E7", 11f, () -> {
-            if (filtroHistorialSlot == -1) {
-                historialGlobalLogs.clear();
-            } else {
-                for (int i = historialGlobalLogs.size() - 1; i >= 0; i--) {
-                    if (historialGlobalLogs.get(i).slotIndex == filtroHistorialSlot) {
-                        historialGlobalLogs.remove(i);
-                    }
-                }
-            }
-            refrescarVistaHistorial();
-        });
-        headerHist.addView(btnLimpiarHist, new LinearLayout.LayoutParams(dp(72), dp(30)));
-        vistaHistorialContainer.addView(headerHist);
-
-        HorizontalScrollView scrollFiltros = new HorizontalScrollView(this);
-        scrollFiltros.setHorizontalScrollBarEnabled(false);
-        barraFiltrosHistorial = new LinearLayout(this);
-        barraFiltrosHistorial.setOrientation(LinearLayout.HORIZONTAL);
-        barraFiltrosHistorial.setPadding(0, dp(2), 0, dp(8));
-        scrollFiltros.addView(barraFiltrosHistorial);
-        vistaHistorialContainer.addView(scrollFiltros, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        scrollHistorialConsola = new ScrollView(this);
-        scrollHistorialConsola.setBackground(fondoRedondeadoConBorde("#14161A", "#27272A", 12, 1));
-        scrollHistorialConsola.setPadding(dp(12), dp(10), dp(12), dp(10));
-        scrollHistorialConsola.setOnTouchListener((v, event) -> {
-            v.getParent().requestDisallowInterceptTouchEvent(true);
-            if (event.getAction() == MotionEvent.ACTION_UP) {
-                v.getParent().requestDisallowInterceptTouchEvent(false);
-            }
-            return false;
-        });
-
-        txtHistorialConsola = new TextView(this);
-        txtHistorialConsola.setTextColor(Color.parseColor("#E4E4E7"));
-        txtHistorialConsola.setTextSize(11f);
-        txtHistorialConsola.setTypeface(Typeface.MONOSPACE);
-        scrollHistorialConsola.addView(txtHistorialConsola);
-
-        LinearLayout.LayoutParams lpScrollConsolaHist = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(290));
-        lpScrollConsolaHist.setMargins(0, 0, 0, dp(16));
-        vistaHistorialContainer.addView(scrollHistorialConsola, lpScrollConsolaHist);
-
-        lblTituloComprasExitosas = crearTexto("Compras Exitosas y Comprobantes", "#4ADE80", 16.5f, true);
-        lblSubComprasExitosas = crearTexto("Registro automático con Tasa BCV y Código de Operación de la tabla.", "#A1A1AA", 11f, false);
-        lblSubComprasExitosas.setPadding(0, dp(2), 0, dp(10));
-        vistaHistorialContainer.addView(lblTituloComprasExitosas);
-        vistaHistorialContainer.addView(lblSubComprasExitosas);
-
-        contenedorComprasExitosas = new LinearLayout(this);
-        contenedorComprasExitosas.setOrientation(LinearLayout.VERTICAL);
-        vistaHistorialContainer.addView(contenedorComprasExitosas, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        vistaHistorialScroll.addView(vistaHistorialContainer);
-        contenedorPaginasSwipe.addView(vistaHistorialScroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // =========================================================================
-        // PESTAÑA 2: AJUSTES (APARIENCIA + CONFIGURACIÓN ADICIONAL SOLICITADA)
-        // =========================================================================
-        vistaAjustesScroll = new ScrollView(this);
-        vistaAjustesScroll.setFillViewport(true);
-        vistaAjustesScroll.setVerticalScrollBarEnabled(false);
-        vistaAjustesScroll.setVisibility(View.GONE);
-        conectarAutoOcultadoBarraEnScroll(vistaAjustesScroll);
-
-        LinearLayout contenidoAjustes = new LinearLayout(this);
-        contenidoAjustes.setOrientation(LinearLayout.VERTICAL);
-        contenidoAjustes.setPadding(dp(14), dp(6), dp(14), dp(88));
-
-        lblAjustesBig = crearTexto("Ajustes", "#F4F4F5", 21f, true);
-        lblAjustesSub = crearTexto("Personaliza la apariencia y configuración adicional del bot.", "#A1A1AA", 11f, false);
-        lblAjustesSub.setPadding(0, dp(2), 0, dp(12));
-        contenidoAjustes.addView(lblAjustesBig);
-        contenidoAjustes.addView(lblAjustesSub);
-
-        cardTemaAjustes = new LinearLayout(this);
-        cardTemaAjustes.setOrientation(LinearLayout.VERTICAL);
-        cardTemaAjustes.setPadding(dp(14), dp(14), dp(14), dp(14));
-        cardTemaAjustes.setBackground(fondoRedondeadoConBorde("#18181B", "#27272A", 16, 1));
-        LinearLayout.LayoutParams lpCardAj = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpCardAj.setMargins(0, 0, 0, dp(14));
-
-        lblSubTema = crearTexto("Apariencia", "#F4F4F5", 15f, true);
-        lblDescTema = crearTexto("Oscuro es el predeterminado; Azul Zafiro resalta la identidad del bot.", "#A1A1AA", 11f, false);
-        lblDescTema.setPadding(0, dp(2), 0, dp(12));
-        cardTemaAjustes.addView(lblSubTema);
-        cardTemaAjustes.addView(lblDescTema);
-
-        LinearLayout filaTarjetasTema = new LinearLayout(this);
-        filaTarjetasTema.setOrientation(LinearLayout.HORIZONTAL);
-
-        cardPrevOscuro = new LinearLayout(this);
-        cardPrevOscuro.setOrientation(LinearLayout.VERTICAL);
-        cardPrevOscuro.setGravity(Gravity.CENTER_HORIZONTAL);
-        cardPrevOscuro.setPadding(dp(6), dp(8), dp(6), dp(8));
-        imgPrevOscuro = new ImageView(this);
-        imgPrevOscuro.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        txtPrevOscuro = crearTexto("Oscuro", "#F4F4F5", 11.5f, true);
-        txtPrevOscuro.setGravity(Gravity.CENTER);
-        txtPrevOscuro.setPadding(0, dp(6), 0, 0);
-        cardPrevOscuro.addView(imgPrevOscuro, new LinearLayout.LayoutParams(dp(86), dp(80)));
-        cardPrevOscuro.addView(txtPrevOscuro);
-        cardPrevOscuro.setOnClickListener(v -> cambiarTema(0));
-
-        cardPrevZafiro = new LinearLayout(this);
-        cardPrevZafiro.setOrientation(LinearLayout.VERTICAL);
-        cardPrevZafiro.setGravity(Gravity.CENTER_HORIZONTAL);
-        cardPrevZafiro.setPadding(dp(6), dp(8), dp(6), dp(8));
-        imgPrevZafiro = new ImageView(this);
-        imgPrevZafiro.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        txtPrevZafiro = crearTexto("Azul Zafiro", "#F4F4F5", 11.5f, true);
-        txtPrevZafiro.setGravity(Gravity.CENTER);
-        txtPrevZafiro.setPadding(0, dp(6), 0, 0);
-        cardPrevZafiro.addView(imgPrevZafiro, new LinearLayout.LayoutParams(dp(86), dp(80)));
-        cardPrevZafiro.addView(txtPrevZafiro);
-        cardPrevZafiro.setOnClickListener(v -> cambiarTema(1));
-
-        cardPrevClaro = new LinearLayout(this);
-        cardPrevClaro.setOrientation(LinearLayout.VERTICAL);
-        cardPrevClaro.setGravity(Gravity.CENTER_HORIZONTAL);
-        cardPrevClaro.setPadding(dp(6), dp(8), dp(6), dp(8));
-        imgPrevClaro = new ImageView(this);
-        imgPrevClaro.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        txtPrevClaro = crearTexto("Claro", "#F4F4F5", 11.5f, true);
-        txtPrevClaro.setGravity(Gravity.CENTER);
-        txtPrevClaro.setPadding(0, dp(6), 0, 0);
-        cardPrevClaro.addView(imgPrevClaro, new LinearLayout.LayoutParams(dp(86), dp(80)));
-        cardPrevClaro.addView(txtPrevClaro);
-        cardPrevClaro.setOnClickListener(v -> cambiarTema(2));
-
-        LinearLayout.LayoutParams lpPrevCard = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lpPrevCard.setMargins(dp(4), 0, dp(4), 0);
-        filaTarjetasTema.addView(cardPrevOscuro, lpPrevCard);
-        filaTarjetasTema.addView(cardPrevZafiro, lpPrevCard);
-        filaTarjetasTema.addView(cardPrevClaro, lpPrevCard);
-        cardTemaAjustes.addView(filaTarjetasTema);
-
-        panelBarraGlass = new LinearLayout(this);
-        panelBarraGlass.setOrientation(LinearLayout.HORIZONTAL);
-        panelBarraGlass.setGravity(Gravity.CENTER_VERTICAL);
-        panelBarraGlass.setPadding(dp(10), dp(10), dp(10), dp(10));
-        LinearLayout.LayoutParams lpGlassBox = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpGlassBox.setMargins(dp(4), dp(12), dp(4), 0);
-
-        ImageView imgPrevGlass = new ImageView(this);
-        imgPrevGlass.setTag("IMG_GLASS_PREVIEW");
-        imgPrevGlass.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        imgPrevGlass.setImageBitmap(crearImagenPreviewBarraGlass(barraGlassActiva));
-        LinearLayout.LayoutParams lpImgGlass = new LinearLayout.LayoutParams(dp(72), dp(48));
-        lpImgGlass.setMargins(0, 0, dp(10), 0);
-        panelBarraGlass.addView(imgPrevGlass, lpImgGlass);
-
-        LinearLayout colTxtGlass = new LinearLayout(this);
-        colTxtGlass.setOrientation(LinearLayout.VERTICAL);
-        lblItemBarraGlass = crearTexto("Barra Glass", "#F4F4F5", 13.5f, true);
-        lblDescItemBarraGlass = crearTexto("Efecto cristal oscuro translúcido con fondo difuminado en la barra inferior.", "#A1A1AA", 10.5f, false);
-        lblDescItemBarraGlass.setPadding(0, dp(2), dp(8), 0);
-        colTxtGlass.addView(lblItemBarraGlass);
-        colTxtGlass.addView(lblDescItemBarraGlass);
-
-        btnToggleBarraGlass = crearBoton("", "#450A0A", "#FCA5A5", 10f, () -> {
-            barraGlassActiva = !barraGlassActiva;
-            prefs.edit().putBoolean("barra_glass_iphone_on", barraGlassActiva).apply();
-            actualizarTarjetasPreviewTema();
-            actualizarBotonesAjustes();
-            actualizarEstiloBarraFlotante();
-            actualizarEfectoBlurBarraGlass();
-        });
-        panelBarraGlass.addView(colTxtGlass, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        panelBarraGlass.addView(btnToggleBarraGlass, new LinearLayout.LayoutParams(dp(92), dp(34)));
-        cardTemaAjustes.addView(panelBarraGlass, lpGlassBox);
-
-        contenidoAjustes.addView(cardTemaAjustes, lpCardAj);
-
-        cardAlertasAjustes = new LinearLayout(this);
-        cardAlertasAjustes.setOrientation(LinearLayout.VERTICAL);
-        cardAlertasAjustes.setPadding(dp(14), dp(14), dp(14), dp(14));
-        cardAlertasAjustes.setBackground(fondoRedondeadoConBorde("#18181B", "#27272A", 16, 1));
-
-        lblSubAlertas = crearTexto("Configuración adicional", "#F4F4F5", 15f, true);
-        lblDescAlertas = crearTexto("Opciones de velocidad y avisos del bot.", "#A1A1AA", 11f, false);
-        lblDescAlertas.setPadding(0, dp(2), 0, dp(12));
-        cardAlertasAjustes.addView(lblSubAlertas);
-        cardAlertasAjustes.addView(lblDescAlertas);
-
-        LinearLayout.LayoutParams lpSubPanel = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpSubPanel.setMargins(0, 0, 0, dp(10));
-
-        // 1. Modo Turbo (desactivado por defecto al instalar)
-        panelItemTurbo = new LinearLayout(this);
-        panelItemTurbo.setOrientation(LinearLayout.HORIZONTAL);
-        panelItemTurbo.setGravity(Gravity.CENTER_VERTICAL);
-        panelItemTurbo.setPadding(dp(14), dp(12), dp(12), dp(12));
-        LinearLayout colTxtTurbo = new LinearLayout(this);
-        colTxtTurbo.setOrientation(LinearLayout.VERTICAL);
-        lblItemTurbo = crearTexto("Modo Turbo", "#F4F4F5", 13.5f, true);
-        lblDescItemTurbo = crearTexto("Oculta imágenes y recursos pesados para mayor velocidad.", "#A1A1AA", 10.5f, false);
-        lblDescItemTurbo.setPadding(0, dp(2), dp(8), 0);
-        colTxtTurbo.addView(lblItemTurbo);
-        colTxtTurbo.addView(lblDescItemTurbo);
-        btnToggleTurbo = crearBoton("", "#450A0A", "#FCA5A5", 10f, () -> {
-            modoTurboSinImagenes = !modoTurboSinImagenes;
-            prefs.edit().putBoolean("modo_turbo_v3_off_default", modoTurboSinImagenes).apply();
-            aplicarModoTurboEnWebViews();
-            actualizarBotonesAjustes();
-        });
-        panelItemTurbo.addView(colTxtTurbo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        panelItemTurbo.addView(btnToggleTurbo, new LinearLayout.LayoutParams(dp(96), dp(34)));
-        cardAlertasAjustes.addView(panelItemTurbo, lpSubPanel);
-
-        // 2. Alerta de Ordinaria (activada por defecto)
-        panelItemOrd = new LinearLayout(this);
-        panelItemOrd.setOrientation(LinearLayout.HORIZONTAL);
-        panelItemOrd.setGravity(Gravity.CENTER_VERTICAL);
-        panelItemOrd.setPadding(dp(14), dp(12), dp(12), dp(12));
-        LinearLayout colTxtOrd = new LinearLayout(this);
-        colTxtOrd.setOrientation(LinearLayout.VERTICAL);
-        lblItemOrd = crearTexto("Alerta de Ordinaria", "#F4F4F5", 13.5f, true);
-        lblDescItemOrd = crearTexto("Sonido de aviso cuando abre el formulario de Ordinaria.", "#A1A1AA", 10.5f, false);
-        lblDescItemOrd.setPadding(0, dp(2), dp(8), 0);
-        colTxtOrd.addView(lblItemOrd);
-        colTxtOrd.addView(lblDescItemOrd);
-        btnToggleOrd = crearBoton("", "#14532D", "#4ADE80", 10f, () -> {
-            alertaOrdinariaActiva = !alertaOrdinariaActiva;
-            prefs.edit().putBoolean("alerta_ord", alertaOrdinariaActiva).apply();
-            actualizarBotonesAjustes();
-            if (alertaOrdinariaActiva) sonarAlertaOrdinaria();
-        });
-        panelItemOrd.addView(colTxtOrd, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        panelItemOrd.addView(btnToggleOrd, new LinearLayout.LayoutParams(dp(96), dp(34)));
-        cardAlertasAjustes.addView(panelItemOrd, lpSubPanel);
-
-        // 3. Alerta Compra Exitosa (activada por defecto)
-        panelItemCompra = new LinearLayout(this);
-        panelItemCompra.setOrientation(LinearLayout.HORIZONTAL);
-        panelItemCompra.setGravity(Gravity.CENTER_VERTICAL);
-        panelItemCompra.setPadding(dp(14), dp(12), dp(12), dp(12));
-        LinearLayout colTxtCompra = new LinearLayout(this);
-        colTxtCompra.setOrientation(LinearLayout.VERTICAL);
-        lblItemCompra = crearTexto("Alerta Compra Exitosa", "#F4F4F5", 13.5f, true);
-        lblDescItemCompra = crearTexto("Sonido de caja registradora al completarse una orden.", "#A1A1AA", 10.5f, false);
-        lblDescItemCompra.setPadding(0, dp(2), dp(8), 0);
-        colTxtCompra.addView(lblItemCompra);
-        colTxtCompra.addView(lblDescItemCompra);
-        btnToggleCompra = crearBoton("", "#14532D", "#4ADE80", 10f, () -> {
-            alertaCompraActiva = !alertaCompraActiva;
-            prefs.edit().putBoolean("alerta_compra", alertaCompraActiva).apply();
-            actualizarBotonesAjustes();
-            if (alertaCompraActiva) sonarAlertaCompraExitosa();
-        });
-        panelItemCompra.addView(colTxtCompra, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        panelItemCompra.addView(btnToggleCompra, new LinearLayout.LayoutParams(dp(96), dp(34)));
-        cardAlertasAjustes.addView(panelItemCompra, lpSubPanel);
-
-        // 4. Vibración del Dispositivo (activada por defecto al 85%)
-        panelItemVib = new LinearLayout(this);
-        panelItemVib.setOrientation(LinearLayout.VERTICAL);
-        panelItemVib.setPadding(dp(14), dp(12), dp(12), dp(12));
-        panelItemVib.setBackground(fondoRedondeadoConBorde("#202227", "#27272A", 14, 1));
-
-        LinearLayout filaTopVib = new LinearLayout(this);
-        filaTopVib.setOrientation(LinearLayout.HORIZONTAL);
-        filaTopVib.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout colTxtVib = new LinearLayout(this);
-        colTxtVib.setOrientation(LinearLayout.VERTICAL);
-        lblItemVib = crearTexto("Vibración del Dispositivo", "#F4F4F5", 13.5f, true);
-        lblDescItemVib = crearTexto("Intensidad del motor háptico para avisos y compras.", "#A1A1AA", 10.5f, false);
-        lblDescItemVib.setPadding(0, dp(2), dp(8), 0);
-        colTxtVib.addView(lblItemVib);
-        colTxtVib.addView(lblDescItemVib);
-
-        lblNivelVibValor = crearTexto(textoNivelVibracion(intensidadVibracion), "#38BDF8", 11.5f, true);
-        lblNivelVibValor.setGravity(Gravity.END);
-        filaTopVib.addView(colTxtVib, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        filaTopVib.addView(lblNivelVibValor);
-        panelItemVib.addView(filaTopVib);
-
-        seekBarVibracion = new SeekBar(this);
-        seekBarVibracion.setMax(100);
-        seekBarVibracion.setProgress(intensidadVibracion);
-        seekBarVibracion.setOnTouchListener(bloquearSwipeEnSeek);
-        LinearLayout.LayoutParams lpSeekVib = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpSeekVib.setMargins(0, dp(8), 0, 0);
-        seekBarVibracion.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                intensidadVibracion = progress;
-                prefs.edit().putInt("intensidad_vibracion_v1", intensidadVibracion).apply();
-                if (lblNivelVibValor != null) {
-                    lblNivelVibValor.setText(textoNivelVibracion(intensidadVibracion));
-                }
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {
-                if (intensidadVibracion > 0) vibrarDispositivo(false);
-            }
-        });
-        panelItemVib.addView(seekBarVibracion, lpSeekVib);
-        cardAlertasAjustes.addView(panelItemVib);
-
-        contenidoAjustes.addView(cardAlertasAjustes, lpCardAj);
-        vistaAjustesScroll.addView(contenidoAjustes);
-        contenedorPaginasSwipe.addView(vistaAjustesScroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // =========================================================================
-        // PESTAÑA 3: PERFIL (IGUAL QUE EN LA IMAGEN)
-        // =========================================================================
-        vistaPerfilScroll = new ScrollView(this);
-        vistaPerfilScroll.setFillViewport(true);
-        vistaPerfilScroll.setVerticalScrollBarEnabled(false);
-        vistaPerfilScroll.setVisibility(View.GONE);
-        conectarAutoOcultadoBarraEnScroll(vistaPerfilScroll);
-
-        LinearLayout contenidoPerfil = new LinearLayout(this);
-        contenidoPerfil.setOrientation(LinearLayout.VERTICAL);
-        contenidoPerfil.setGravity(Gravity.CENTER_HORIZONTAL);
-        contenidoPerfil.setPadding(dp(16), dp(12), dp(16), dp(90));
-
-        cardPerfilPrincipal = new LinearLayout(this);
-        cardPerfilPrincipal.setOrientation(LinearLayout.VERTICAL);
-        cardPerfilPrincipal.setGravity(Gravity.CENTER_HORIZONTAL);
-        cardPerfilPrincipal.setPadding(dp(18), dp(24), dp(18), dp(20));
-        cardPerfilPrincipal.setBackground(fondoRedondeadoConBorde("#18181B", "#27272A", 18, 1));
-
-        imgAvatarPerfil = new ImageView(this);
-        imgAvatarPerfil.setImageBitmap(crearAvatarCircularPerfil());
-        LinearLayout.LayoutParams lpAv = new LinearLayout.LayoutParams(dp(88), dp(88));
-        lpAv.setMargins(0, 0, 0, dp(10));
-        cardPerfilPrincipal.addView(imgAvatarPerfil, lpAv);
-
-        lblNombrePerfil = crearTexto(LICENCIA_USUARIO_CLIENTE, "#F8FAFC", 20f, true);
-        lblNombrePerfil.setGravity(Gravity.CENTER);
-        cardPerfilPrincipal.addView(lblNombrePerfil);
-
-        TextView badgeVerificadoPerfil = crearTexto("Licencia Verificada", "#4ADE80", 10.5f, true);
-        badgeVerificadoPerfil.setPadding(dp(10), dp(3), dp(10), dp(3));
-        badgeVerificadoPerfil.setBackground(fondoRedondeado("#14532D", 10));
-        LinearLayout.LayoutParams lpBadgeVer = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpBadgeVer.setMargins(0, dp(6), 0, dp(20));
-        cardPerfilPrincipal.addView(badgeVerificadoPerfil, lpBadgeVer);
-
-        LinearLayout.LayoutParams lpBoxPerf = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpBoxPerf.setMargins(0, 0, 0, dp(10));
-
-        boxPerfilDevice = new LinearLayout(this);
-        boxPerfilDevice.setOrientation(LinearLayout.HORIZONTAL);
-        boxPerfilDevice.setGravity(Gravity.CENTER_VERTICAL);
-        boxPerfilDevice.setPadding(dp(14), dp(12), dp(14), dp(12));
-        boxPerfilDevice.setBackground(fondoRedondeadoConBorde("#202227", "#27272A", 12, 1));
-        TextView lblTitDevPerf = crearTexto("ID del dispositivo:", "#94A3B8", 12f, true);
-        lblValorDevicePerfil = crearTexto(obtenerDeviceIdUnico(), "#38BDF8", 12.5f, true);
-        lblValorDevicePerfil.setGravity(Gravity.END);
-        boxPerfilDevice.addView(lblTitDevPerf, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        boxPerfilDevice.addView(lblValorDevicePerfil);
-        boxPerfilDevice.setOnClickListener(v -> {
-            ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cb != null && lblValorDevicePerfil != null) {
-                cb.setPrimaryClip(ClipData.newPlainText("ID Dispositivo", lblValorDevicePerfil.getText().toString()));
-                Toast.makeText(this, "ID del dispositivo copiado", Toast.LENGTH_SHORT).show();
-            }
-        });
-        cardPerfilPrincipal.addView(boxPerfilDevice, lpBoxPerf);
-
-        boxPerfilCuentas = new LinearLayout(this);
-        boxPerfilCuentas.setOrientation(LinearLayout.HORIZONTAL);
-        boxPerfilCuentas.setGravity(Gravity.CENTER_VERTICAL);
-        boxPerfilCuentas.setPadding(dp(14), dp(12), dp(14), dp(12));
-        boxPerfilCuentas.setBackground(fondoRedondeadoConBorde("#202227", "#27272A", 12, 1));
-        TextView lblTitCtasPerf = crearTexto("Cuentas agregadas:", "#94A3B8", 12f, true);
-        lblValorCuentasPerfil = crearTexto("0 / 4 agregadas", "#4ADE80", 12.5f, true);
-        lblValorCuentasPerfil.setGravity(Gravity.END);
-        boxPerfilCuentas.addView(lblTitCtasPerf, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        boxPerfilCuentas.addView(lblValorCuentasPerfil);
-        cardPerfilPrincipal.addView(boxPerfilCuentas, lpBoxPerf);
-
-        boxPerfilClave = new LinearLayout(this);
-        boxPerfilClave.setOrientation(LinearLayout.HORIZONTAL);
-        boxPerfilClave.setGravity(Gravity.CENTER_VERTICAL);
-        boxPerfilClave.setPadding(dp(14), dp(10), dp(12), dp(10));
-        boxPerfilClave.setBackground(fondoRedondeadoConBorde("#202227", "#27272A", 12, 1));
-
-        TextView lblTitClvPerf = crearTexto("Clave:  ", "#94A3B8", 12f, true);
-        lblValorClavePerfil = crearTexto("••••••••", "#F8FAFC", 13.5f, true);
-
-        btnMantenerMostrarClave = crearTexto("Mostrar clave", "#38BDF8", 10.5f, true);
-        btnMantenerMostrarClave.setPadding(dp(10), dp(5), dp(10), dp(5));
-        btnMantenerMostrarClave.setBackground(fondoRedondeadoConBorde("#1E293B", "#334155", 8, 1));
-
-        View.OnTouchListener listenerMantenerClave = (v, event) -> {
-            String clvReal = prefs.getString("clv_licencia_activa_v3", LICENCIA_CLAVE_CLIENTE);
-            if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                lblValorClavePerfil.setText(clvReal);
-                lblValorClavePerfil.setTextColor(Color.parseColor("#4ADE80"));
-                btnMantenerMostrarClave.setText("Mostrando...");
-                return true;
-            } else if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                lblValorClavePerfil.setText("••••••••");
-                lblValorClavePerfil.setTextColor(Color.parseColor(colTextoPrimario()));
-                btnMantenerMostrarClave.setText("Mostrar clave");
-                return true;
-            }
-            return false;
-        };
-        lblValorClavePerfil.setOnTouchListener(listenerMantenerClave);
-        btnMantenerMostrarClave.setOnTouchListener(listenerMantenerClave);
-
-        boxPerfilClave.addView(lblTitClvPerf);
-        boxPerfilClave.addView(lblValorClavePerfil, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        boxPerfilClave.addView(btnMantenerMostrarClave);
-        cardPerfilPrincipal.addView(boxPerfilClave, lpBoxPerf);
-
-        btnCerrarSesionPerfil = crearBotonConIcono("LOGOUT", "Cerrar sesión", "#7F1D1D", "#FCA5A5", 12f, this::cerrarSesionDeLicenciaActual);
-        LinearLayout.LayoutParams lpBtnOutPerf = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
-        lpBtnOutPerf.setMargins(0, dp(8), 0, dp(14));
-        cardPerfilPrincipal.addView(btnCerrarSesionPerfil, lpBtnOutPerf);
-
-        lblPieLicenciaPerfil = crearTexto("Licencia activa", "#71717A", 10.5f, false);
-        lblPieLicenciaPerfil.setGravity(Gravity.CENTER);
-        lblPieLicenciaPerfil.setPadding(dp(6), dp(6), dp(6), 0);
-        cardPerfilPrincipal.addView(lblPieLicenciaPerfil);
-
-        contenidoPerfil.addView(cardPerfilPrincipal, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        vistaPerfilScroll.addView(contenidoPerfil);
-        contenedorPaginasSwipe.addView(vistaPerfilScroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        mainVertical.addView(contenedorPaginasSwipe, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        frameRoot.addView(mainVertical);
-
-        // =========================================================================
-        // BARRA FLOTANTE INFERIOR (IDÉNTICA CON ICONOS, CÁPSULA Y MODO GLASS)
-        // =========================================================================
-        contenedorBarraFlotante = new FrameLayout(this);
-        contenedorBarraFlotante.setVisibility(View.GONE);
-        contenedorBarraFlotante.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-
-        imgFondoBlurGlass = new ImageView(this);
-        imgFondoBlurGlass.setScaleType(ImageView.ScaleType.FIT_XY);
-        imgFondoBlurGlass.setVisibility(View.GONE);
-        contenedorBarraFlotante.addView(imgFondoBlurGlass, new FrameLayout.LayoutParams(
-                dp(289), dp(42), Gravity.CENTER));
-
-        barraFlotante = new LinearLayout(this);
-        barraFlotante.setOrientation(LinearLayout.HORIZONTAL);
-        barraFlotante.setGravity(Gravity.CENTER);
-        barraFlotante.setPadding(dp(4), dp(3), dp(4), dp(3));
-        barraFlotante.setBackground(fondoRedondeadoConBorde("#18181B", "#2E323B", 22, 1));
-
-        indicadorDeslizanteBarra = new View(this);
-        FrameLayout.LayoutParams lpInd = new FrameLayout.LayoutParams(dp(68), dp(36));
-        lpInd.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
-        lpInd.leftMargin = dp(4);
-        indicadorDeslizanteBarra.setLayoutParams(lpInd);
-        contenedorBarraFlotante.addView(indicadorDeslizanteBarra);
-
-        navBtnCuentas = new LinearLayout(this);
-        navBtnCuentas.setOrientation(LinearLayout.VERTICAL);
-        navBtnCuentas.setGravity(Gravity.CENTER);
-        navBtnCuentas.setPadding(dp(3), dp(2), dp(3), dp(2));
-        navIconCuentas = new ImageView(this);
-        navTxtCuentas = crearTexto("Cuentas", "#FFFFFF", 9.5f, true);
-        navTxtCuentas.setSingleLine(true);
-        navTxtCuentas.setGravity(Gravity.CENTER);
-        navBtnCuentas.addView(navIconCuentas, new LinearLayout.LayoutParams(dp(15), dp(15)));
-        navBtnCuentas.addView(navTxtCuentas, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        navBtnCuentas.setOnClickListener(v -> cambiarPestanaInferior(0));
-
-        navBtnHistorial = new LinearLayout(this);
-        navBtnHistorial.setOrientation(LinearLayout.VERTICAL);
-        navBtnHistorial.setGravity(Gravity.CENTER);
-        navBtnHistorial.setPadding(dp(3), dp(2), dp(3), dp(2));
-        navIconHistorial = new ImageView(this);
-        navTxtHistorial = crearTexto("Historial", "#A1A1AA", 9.5f, true);
-        navTxtHistorial.setSingleLine(true);
-        navTxtHistorial.setGravity(Gravity.CENTER);
-        navBtnHistorial.addView(navIconHistorial, new LinearLayout.LayoutParams(dp(15), dp(15)));
-        navBtnHistorial.addView(navTxtHistorial, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        navBtnHistorial.setOnClickListener(v -> cambiarPestanaInferior(1));
-
-        navBtnAjustes = new LinearLayout(this);
-        navBtnAjustes.setOrientation(LinearLayout.VERTICAL);
-        navBtnAjustes.setGravity(Gravity.CENTER);
-        navBtnAjustes.setPadding(dp(3), dp(2), dp(3), dp(2));
-        navIconAjustes = new ImageView(this);
-        navTxtAjustes = crearTexto("Ajustes", "#A1A1AA", 9.5f, true);
-        navTxtAjustes.setSingleLine(true);
-        navTxtAjustes.setGravity(Gravity.CENTER);
-        navBtnAjustes.addView(navIconAjustes, new LinearLayout.LayoutParams(dp(15), dp(15)));
-        navBtnAjustes.addView(navTxtAjustes, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        navBtnAjustes.setOnClickListener(v -> cambiarPestanaInferior(2));
-
-        navBtnPerfil = new LinearLayout(this);
-        navBtnPerfil.setOrientation(LinearLayout.VERTICAL);
-        navBtnPerfil.setGravity(Gravity.CENTER);
-        navBtnPerfil.setPadding(dp(3), dp(2), dp(3), dp(2));
-        navIconPerfil = new ImageView(this);
-        navTxtPerfil = crearTexto("Perfil", "#A1A1AA", 9.5f, true);
-        navTxtPerfil.setSingleLine(true);
-        navTxtPerfil.setGravity(Gravity.CENTER);
-        navBtnPerfil.addView(navIconPerfil, new LinearLayout.LayoutParams(dp(15), dp(15)));
-        navBtnPerfil.addView(navTxtPerfil, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        navBtnPerfil.setOnClickListener(v -> cambiarPestanaInferior(3));
-
-        barraFlotante.addView(navBtnCuentas, new LinearLayout.LayoutParams(dp(68), dp(36)));
-        barraFlotante.addView(new View(this), new LinearLayout.LayoutParams(dp(3), dp(1)));
-        barraFlotante.addView(navBtnHistorial, new LinearLayout.LayoutParams(dp(68), dp(36)));
-        barraFlotante.addView(new View(this), new LinearLayout.LayoutParams(dp(3), dp(1)));
-        barraFlotante.addView(navBtnAjustes, new LinearLayout.LayoutParams(dp(68), dp(36)));
-        barraFlotante.addView(new View(this), new LinearLayout.LayoutParams(dp(3), dp(1)));
-        barraFlotante.addView(navBtnPerfil, new LinearLayout.LayoutParams(dp(68), dp(36)));
-
-        contenedorBarraFlotante.addView(barraFlotante, new FrameLayout.LayoutParams(
-                dp(289), dp(42), Gravity.CENTER));
-
-        FrameLayout.LayoutParams lpFloating = new FrameLayout.LayoutParams(
-                dp(289), dp(42), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        lpFloating.setMargins(0, 0, 0, dp(10));
-        frameRoot.addView(contenedorBarraFlotante, lpFloating);
-
-        // OVERLAY DE LOGIN DE LICENCIA
+        // Sin SplashWebView pesado: entra directo al bot (o al login si es la primera vez)
         loginClienteOverlay = construirOverlayLoginCliente();
         frameRoot.addView(loginClienteOverlay);
-
-        // PANTALLA DE ENTRADA (SPLASH)
-        LinearLayout splashOverlay = new LinearLayout(this);
-        splashOverlay.setOrientation(LinearLayout.VERTICAL);
-        splashOverlay.setGravity(Gravity.CENTER);
-        splashOverlay.setBackgroundColor(Color.parseColor("#18181B"));
-        splashOverlay.setClickable(true);
-        splashOverlay.setElevation(dp(100));
-        splashOverlay.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        WebView splashWebView = new WebView(this);
-        splashWebView.setBackgroundColor(Color.parseColor("#18181B"));
-        splashWebView.setVerticalScrollBarEnabled(false);
-        splashWebView.setHorizontalScrollBarEnabled(false);
-        splashWebView.getSettings().setJavaScriptEnabled(true);
-        splashWebView.getSettings().setLoadsImagesAutomatically(true);
-
-        String htmlSplash = "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1.0'>" +
-                "<style>" +
-                "html,body{margin:0;padding:0;width:100%;height:100%;display:flex;justify-content:center;align-items:center;background:#18181B;overflow:hidden;}" +
-                "#wrap{position:relative;width:170px;height:170px;display:flex;justify-content:center;align-items:center;}" +
-                "canvas{width:170px;height:170px;display:none;}" +
-                "svg{width:145px;height:145px;}" +
-                "@keyframes draw{0%{stroke-dashoffset:360;}50%{stroke-dashoffset:0;}100%{stroke-dashoffset:-360;}}" +
-                ".p1{fill:none;stroke:#0095DB;stroke-width:4.5;stroke-linecap:round;stroke-dasharray:360;animation:draw 2.1s infinite ease-in-out;}" +
-                ".p2{fill:none;stroke:#F9B218;stroke-width:4.5;stroke-linecap:round;stroke-dasharray:360;animation:draw 2.1s infinite ease-in-out 0.2s;}" +
-                ".p3{fill:none;stroke:#E41E25;stroke-width:4.5;stroke-linecap:round;stroke-dasharray:360;animation:draw 2.1s infinite ease-in-out 0.4s;}" +
-                "</style></head><body>" +
-                "<div id='wrap'>" +
-                "<img id='rawGif' crossorigin='anonymous' src='" + URL_GIF_LOADER + "' style='position:absolute;opacity:0.001;pointer-events:none;width:1px;height:1px;' />" +
-                "<canvas id='cv' width='220' height='220'></canvas>" +
-                "<svg id='fb' viewBox='0 0 256 256'>" +
-                "<rect class='p2' x='98' y='42' width='140' height='86' rx='43' transform='rotate(-6 168 85)'/>" +
-                "<path class='p1' d='M58,68 L134,64 A42,42 0 0,1 176,106 L176,192 A44,44 0 0,1 88,192 L88,150 L58,152 A42,42 0 0,1 16,110 A42,42 0 0,1 58,68 Z'/>" +
-                "<rect class='p3' x='98' y='64' width='78' height='64' rx='30'/>" +
-                "</svg>" +
-                "</div>" +
-                "<script>" +
-                "var img = document.getElementById('rawGif');" +
-                "var cv = document.getElementById('cv');" +
-                "var fb = document.getElementById('fb');" +
-                "var ctx = cv.getContext('2d', {willReadFrequently: true});" +
-                "var active = false;" +
-                "function renderFrame(){" +
-                "  if(!active) return;" +
-                "  try {" +
-                "    ctx.clearRect(0,0,220,220);" +
-                "    ctx.drawImage(img,0,0,220,220);" +
-                "    var frame = ctx.getImageData(0,0,220,220);" +
-                "    var d = frame.data;" +
-                "    for(var i=0; i<d.length; i+=4){" +
-                "      var r=d[i], g=d[i+1], b=d[i+2];" +
-                "      var maxC = Math.max(r,g,b), minC = Math.min(r,g,b);" +
-                "      if(r > 215 && g > 215 && b > 215 && (maxC - minC) < 28){" +
-                "        d[i+3] = 0;" +
-                "      } else if(r > 185 && g > 185 && b > 185 && (maxC - minC) < 20){" +
-                "        d[i+3] = Math.max(0, 255 - ((r+g+b)/3));" +
-                "      }" +
-                "    }" +
-                "    ctx.putImageData(frame,0,0);" +
-                "    requestAnimationFrame(renderFrame);" +
-                "  } catch(e) {" +
-                "    cv.style.display='none'; fb.style.display='block'; active=false;" +
-                "  }" +
-                "}" +
-                "img.onload = function(){" +
-                "  try {" +
-                "    ctx.drawImage(img,0,0,220,220);" +
-                "    ctx.getImageData(0,0,1,1);" +
-                "    fb.style.display='none'; cv.style.display='block'; active=true;" +
-                "    requestAnimationFrame(renderFrame);" +
-                "  } catch(e) {}" +
-                "};" +
-                "</script></body></html>";
-
-        splashWebView.loadDataWithBaseURL("https://tesoroenlinea.bt.com.ve/", htmlSplash, "text/html", "UTF-8", null);
-        splashOverlay.addView(splashWebView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        frameRoot.addView(splashOverlay);
         setContentView(frameRoot);
-
-        handler.postDelayed(() -> {
-            splashOverlay.animate()
-                    .alpha(0f)
-                    .setDuration(400)
-                    .withEndAction(() -> {
-                        splashOverlay.setVisibility(View.GONE);
-                        splashWebView.destroy();
-                        if (loginClienteOverlay.getVisibility() != View.VISIBLE) {
-                            contenedorBarraFlotante.setVisibility(View.VISIBLE);
-                            handler.postDelayed(this::actualizarEfectoBlurBarraGlass, 100);
-                        }
-                    })
-                    .start();
-        }, 2200);
     }
 
     // =========================================================================================
-    // TEMAS, PESTAÑAS, MODO TURBO Y PERFIL
+    // NAVEGADORES AISLADOS CON CACHÉ RAM COMPARTIDA (DESCARGA 1 VEZ PARA LOS 4 PERFILES)
     // =========================================================================================
-    private void cambiarTema(int nuevoTema) {
-        temaActual = nuevoTema;
-        prefs.edit().putInt("tema_app_v2", nuevoTema).apply();
-        aplicarTemaVisual();
-    }
-
-    private boolean esRecursoPesadoBloqueable(String urlLower) {
-        if (!modoTurboSinImagenes || urlLower == null) return false;
-        String pathOnly = urlLower;
-        int qIdx = pathOnly.indexOf('?');
-        if (qIdx != -1) pathOnly = pathOnly.substring(0, qIdx);
-        return pathOnly.endsWith(".png") || pathOnly.endsWith(".jpg") || pathOnly.endsWith(".jpeg")
-                || pathOnly.endsWith(".gif") || pathOnly.endsWith(".webp") || pathOnly.endsWith(".svg")
-                || pathOnly.endsWith(".ico") || pathOnly.endsWith(".woff") || pathOnly.endsWith(".woff2")
-                || pathOnly.endsWith(".ttf") || pathOnly.endsWith(".otf") || pathOnly.endsWith(".eot")
-                || pathOnly.endsWith(".mp3") || pathOnly.endsWith(".wav")
-                || urlLower.contains("/sounds/") || urlLower.contains("/img/")
-                || urlLower.contains("feather.min.js") || urlLower.contains("animate.min.css");
-    }
-
-    private void aplicarModoTurboEnWebViews() {
+    @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
+    private void inicializarLosCuatroNavegadores() {
         for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
-            SesionBot s = sesiones[i];
-            if (s != null && s.webView != null) {
-                try {
-                    WebSettings ws = s.webView.getSettings();
-                    ws.setBlockNetworkImage(modoTurboSinImagenes);
-                    ws.setLoadsImagesAutomatically(!modoTurboSinImagenes);
-                    s.webView.setWebViewClient(crearWebViewClientParaSesion(s, modoTurboSinImagenes));
-                } catch (Exception ignored) {}
-            }
-        }
-    }
+            final SesionBot sesion = sesiones[i];
 
-    private WebViewClient crearWebViewClientParaSesion(final SesionBot sesion, final boolean conTurbo) {
-        if (conTurbo) {
-            return new WebViewClient() {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(fondoRedondeadoConBorde("#18181B", "#2E3035", 6, 1));
+            card.setPadding(dp(2), dp(2), dp(2), dp(2));
+
+            LinearLayout headerMini = new LinearLayout(this);
+            headerMini.setOrientation(LinearLayout.HORIZONTAL);
+            headerMini.setGravity(Gravity.CENTER_VERTICAL);
+            headerMini.setBackgroundColor(Color.parseColor("#27272A"));
+            headerMini.setPadding(dp(5), dp(3), dp(4), dp(3));
+
+            TextView lblTit = crearTexto("Sin cuenta", "#9CA3AF", 10f, true);
+            lblTit.setSingleLine(true);
+            lblTit.setEllipsize(TextUtils.TruncateAt.END);
+
+            TextView lblEst = crearTexto("DETENIDO", "#9CA3AF", 8.5f, true);
+            lblEst.setGravity(Gravity.END);
+            lblEst.setSingleLine(true);
+
+            TextView btnMontoMini = new TextView(this);
+            btnMontoMini.setText(sesion.montoCompra + "$");
+            btnMontoMini.setTextColor(Color.parseColor("#4ADE80"));
+            btnMontoMini.setTextSize(9.5f);
+            btnMontoMini.setTypeface(null, Typeface.BOLD);
+            btnMontoMini.setGravity(Gravity.CENTER);
+            btnMontoMini.setSingleLine(true);
+            btnMontoMini.setClickable(true);
+            btnMontoMini.setPadding(dp(6), dp(2), dp(6), dp(2));
+            btnMontoMini.setBackground(fondoRedondeadoConBorde("#14532D", "#22C55E", 6, 1));
+            btnMontoMini.setOnClickListener(v -> {
+                if (!sesion.activa) {
+                    Toast.makeText(this, "Agrega una cuenta primero para asignar su monto", Toast.LENGTH_SHORT).show();
+                    mostrarPopupCuenta();
+                } else {
+                    mostrarPopupMontoCuenta(sesion);
+                }
+            });
+
+            LinearLayout.LayoutParams lpMontoMini = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lpMontoMini.setMargins(dp(5), 0, 0, 0);
+
+            headerMini.addView(lblTit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            headerMini.addView(lblEst, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            headerMini.addView(btnMontoMini, lpMontoMini);
+
+            ProgressBar progMini = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            progMini.setMax(100);
+            progMini.setProgress(0);
+            progMini.setProgressDrawable(crearDrawableBarraCarga("#18181B", "#38BDF8"));
+            progMini.setVisibility(View.GONE);
+
+            WebView wv = new WebView(this);
+            wv.setBackgroundColor(Color.parseColor("#18181B"));
+            configurarPerfilAisladoWebView(wv, i);
+
+            WebSettings ws = wv.getSettings();
+            ws.setJavaScriptEnabled(true);
+            ws.setDomStorageEnabled(true);
+            ws.setDatabaseEnabled(true);
+            ws.setLoadWithOverviewMode(true);
+            ws.setUseWideViewPort(true);
+            ws.setSupportZoom(true);
+            ws.setBuiltInZoomControls(true);
+            ws.setDisplayZoomControls(false);
+            ws.setRenderPriority(WebSettings.RenderPriority.HIGH);
+            ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+            ws.setBlockNetworkLoads(false);
+            ws.setTextZoom(nivelZoom);
+            ws.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Slot/" + (i + 1));
+
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            cm.setAcceptThirdPartyCookies(wv, true);
+
+            wv.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public void onProgressChanged(WebView view, int newProgress) {
+                    sesion.progresoWeb = newProgress;
+                    sesion.cargandoWeb = (newProgress < 100);
+                    actualizarBarraCargaDeSesion(sesion);
+                    if (newProgress >= 55) {
+                        aplicarZoomASesion(sesion);
+                    }
+                }
+            });
+
+            wv.setWebViewClient(new WebViewClient() {
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                    if (modoTurboSinImagenes && request != null && request.getUrl() != null) {
-                        String uLower = request.getUrl().toString().toLowerCase(Locale.ROOT);
-                        if (esRecursoPesadoBloqueable(uLower)) {
-                            return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+                    if (request != null && request.getUrl() != null && "GET".equalsIgnoreCase(request.getMethod())) {
+                        String fullUrl = request.getUrl().toString();
+                        if (esRecursoEstaticoCacheable(fullUrl.toLowerCase(Locale.ROOT))) {
+                            WebResourceResponse respRam = obtenerEstaticoDesdeRam(fullUrl);
+                            if (respRam != null) return respRam;
                         }
                     }
                     return super.shouldInterceptRequest(view, request);
@@ -3165,495 +1972,9 @@ public class MainActivity extends Activity {
                         sesion.cargandoWeb = false;
                         sesion.progresoWeb = 100;
                         actualizarBarraCargaDeSesion(sesion);
-                        mantenerPaginaQuietaSinError(view);
-                    }
-                }
-            };
-        }
-        // WebViewClient nativo sin shouldInterceptRequest (idéntico al APK original para máxima velocidad)
-        return new WebViewClient() {
-            @Override
-            public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                super.onPageStarted(view, url, favicon);
-                sesion.cargandoWeb = true;
-                sesion.progresoWeb = 15;
-                actualizarBarraCargaDeSesion(sesion);
-                actualizarUrlDeSesion(sesion, url);
-            }
-
-            @Override
-            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
-                super.doUpdateVisitedHistory(view, url, isReload);
-                actualizarUrlDeSesion(sesion, url);
-            }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                super.onPageFinished(view, url);
-                sesion.cargandoWeb = false;
-                sesion.progresoWeb = 100;
-                actualizarBarraCargaDeSesion(sesion);
-                actualizarUrlDeSesion(sesion, url);
-                aplicarZoomASesion(sesion);
-                if (sesion.estaCorriendo()) {
-                    evaluarJS(sesion, "if(document.activeElement && document.activeElement.blur){document.activeElement.blur();}", null);
-                    ocultarTecladoSuave();
-                }
-            }
-
-            @Override
-            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request != null && request.isForMainFrame()) {
-                    sesion.cargandoWeb = false;
-                    sesion.progresoWeb = 100;
-                    actualizarBarraCargaDeSesion(sesion);
-                    mantenerPaginaQuietaSinError(view);
-                }
-            }
-        };
-    }
-
-    private void refrescarDatosVistaPerfil() {
-        if (lblNombrePerfil == null) return;
-        String usr = prefs.getString("usr_licencia_activa_v3", LICENCIA_USUARIO_CLIENTE);
-        String dev = prefs.getString("device_id_vinculado_v3", obtenerDeviceIdUnico());
-        if (dev.equals("DESBLOQUEADO_MAESTRO") || dev.isEmpty()) {
-            dev = obtenerDeviceIdUnico();
-        }
-        String fechaCreacion = prefs.getString("fecha_creacion_lic_v3", "Reciente");
-        String ultimaCon = prefs.getString("ultima_conexion_lic_v3", "Hoy");
-        int numCuentas = obtenerSesionesActivas().size();
-
-        lblNombrePerfil.setText(usr);
-        if (lblValorDevicePerfil != null) {
-            lblValorDevicePerfil.setText(dev);
-        }
-        if (lblValorCuentasPerfil != null) {
-            lblValorCuentasPerfil.setText(numCuentas + " / " + MAX_CUENTAS_SIMULTANEAS + " agregadas");
-        }
-        if (lblPieLicenciaPerfil != null) {
-            lblPieLicenciaPerfil.setText(
-                    "Licencia activa  •  Creada: " + fechaCreacion + "\nÚltima conexión: " + ultimaCon
-            );
-        }
-    }
-
-    private void aplicarTemaVisual() {
-        String bgApp = colFondoApp();
-        String bgCard = colFondoTarjeta();
-        String bgSub = colFondoSubPanel();
-        String borderCard = colBordeTarjeta();
-        String txtPri = colTextoPrimario();
-        String txtSec = colTextoSecundario();
-
-        getWindow().setStatusBarColor(Color.parseColor(bgApp));
-        getWindow().setNavigationBarColor(Color.parseColor(bgApp));
-        if (frameRoot != null) frameRoot.setBackgroundColor(Color.parseColor(bgApp));
-        if (mainVertical != null) mainVertical.setBackgroundColor(Color.parseColor(bgApp));
-
-        if (lblTituloApp != null) lblTituloApp.setTextColor(Color.parseColor(txtPri));
-
-        // Panel principal (Tab 0)
-        if (panelControlContainer != null) {
-            panelControlContainer.setBackground(fondoRedondeadoConBorde(bgCard, borderCard, 12, 1));
-        }
-        if (cardTiempos != null) {
-            cardTiempos.setBackground(fondoRedondeado(bgSub, 9));
-        }
-        if (btnCuenta != null) {
-            btnCuenta.setBackground(fondoRedondeado(bgSub, 8));
-            btnCuenta.setTextColor(Color.parseColor(txtPri));
-        }
-        if (btnOjoPrivacidad != null) {
-            btnOjoPrivacidad.setBackground(fondoRedondeado(bgSub, 8));
-        }
-        if (lblTRef != null) lblTRef.setTextColor(Color.parseColor(txtPri));
-        if (lblTRel != null) lblTRel.setTextColor(Color.parseColor(txtPri));
-        if (lblRefrescoVal != null) lblRefrescoVal.setTextColor(Color.parseColor(txtPri));
-        if (lblReloginVal != null) lblReloginVal.setTextColor(Color.parseColor(txtPri));
-        if (webViewContainer != null) {
-            webViewContainer.setBackground(fondoRedondeadoConBorde(bgCard, borderCard, 10, 1));
-        }
-        if (barraPestanasMulti != null) {
-            barraPestanasMulti.setBackgroundColor(Color.parseColor(bgCard));
-        }
-        if (chromeToolbar != null) {
-            chromeToolbar.setBackground(fondoRedondeado(bgCard, 8));
-        }
-        if (omniboxPill != null) {
-            omniboxPill.setBackground(fondoRedondeado(bgSub, 16));
-        }
-        if (edtUrlBar != null) {
-            edtUrlBar.setTextColor(Color.parseColor(txtPri));
-            edtUrlBar.setHintTextColor(Color.parseColor(txtSec));
-        }
-        if (btnChromeZoom != null) {
-            btnChromeZoom.setBackground(fondoRedondeado(bgCard, 10));
-        }
-        if (btnChromeBack != null) {
-            btnChromeBack.setImageDrawable(crearIconoVectorial("BACK", txtPri, 14));
-            btnChromeBack.setBackground(fondoRedondeado(bgCard, 14));
-        }
-        if (btnChromeReload != null) {
-            btnChromeReload.setImageDrawable(crearIconoVectorial("RELOAD", txtPri, 14));
-            btnChromeReload.setBackground(fondoRedondeado(bgCard, 14));
-        }
-        if (btnChromeNet != null) {
-            btnChromeNet.setImageDrawable(crearIconoVectorial("SIGNAL", txtPri, 14));
-            btnChromeNet.setBackground(fondoRedondeado(bgCard, 14));
-        }
-        if (escenarioMultiWeb != null) {
-            escenarioMultiWeb.setBackgroundColor(Color.parseColor(bgCard));
-        }
-        for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
-            if (sesiones[i] != null && sesiones[i].barraCabeceraMini != null) {
-                sesiones[i].barraCabeceraMini.setBackgroundColor(Color.parseColor(bgSub));
-            }
-            if (sesiones[i] != null && sesiones[i].btnMontoMini != null) {
-                sesiones[i].btnMontoMini.setTextColor(Color.parseColor(temaActual == 2 ? "#15803D" : "#4ADE80"));
-                sesiones[i].btnMontoMini.setBackground(fondoRedondeadoConBorde(
-                        temaActual == 2 ? "#DCFCE7" : "#14532D",
-                        temaActual == 2 ? "#16A34A" : "#22C55E",
-                        6, 1));
-            }
-        }
-        actualizarBordesSeleccionCuentas();
-        actualizarTextoBotonUsuario();
-        actualizarEstilosIndicadoresNeon();
-
-        // Historial (Tab 1)
-        if (lblHistBig != null) lblHistBig.setTextColor(Color.parseColor(txtPri));
-        if (lblHistSub != null) lblHistSub.setTextColor(Color.parseColor(txtSec));
-        if (btnLimpiarHist != null) {
-            btnLimpiarHist.setBackground(fondoRedondeadoConBorde(bgSub, borderCard, 8, 1));
-            btnLimpiarHist.setTextColor(Color.parseColor(txtPri));
-        }
-        if (scrollHistorialConsola != null) {
-            scrollHistorialConsola.setBackground(fondoRedondeadoConBorde(colFondoConsola(), borderCard, 12, 1));
-        }
-        if (txtHistorialConsola != null) {
-            txtHistorialConsola.setTextColor(Color.parseColor(temaActual == 2 ? "#0F172A" : (temaActual == 1 ? "#7DD3FC" : "#E4E4E7")));
-        }
-        if (lblTituloComprasExitosas != null) {
-            lblTituloComprasExitosas.setTextColor(Color.parseColor(temaActual == 2 ? "#15803D" : "#4ADE80"));
-        }
-        if (lblSubComprasExitosas != null) {
-            lblSubComprasExitosas.setTextColor(Color.parseColor(txtSec));
-        }
-
-        // Ajustes (Tab 2)
-        if (lblAjustesBig != null) lblAjustesBig.setTextColor(Color.parseColor(txtPri));
-        if (lblAjustesSub != null) lblAjustesSub.setTextColor(Color.parseColor(txtSec));
-        if (cardTemaAjustes != null) cardTemaAjustes.setBackground(fondoRedondeadoConBorde(bgCard, borderCard, 16, 1));
-        if (cardAlertasAjustes != null) cardAlertasAjustes.setBackground(fondoRedondeadoConBorde(bgCard, borderCard, 16, 1));
-        if (lblSubTema != null) lblSubTema.setTextColor(Color.parseColor(txtPri));
-        if (lblDescTema != null) lblDescTema.setTextColor(Color.parseColor(txtSec));
-        if (lblSubAlertas != null) lblSubAlertas.setTextColor(Color.parseColor(txtPri));
-        if (lblDescAlertas != null) lblDescAlertas.setTextColor(Color.parseColor(txtSec));
-
-        String bgSubAj = (temaActual == 1) ? "#162C56" : (temaActual == 2 ? "#F8FAFC" : "#202227");
-        if (panelBarraGlass != null) panelBarraGlass.setBackground(fondoRedondeadoConBorde(bgSubAj, borderCard, 14, 1));
-        if (panelItemTurbo != null) panelItemTurbo.setBackground(fondoRedondeadoConBorde(bgSubAj, borderCard, 14, 1));
-        if (panelItemOrd != null) panelItemOrd.setBackground(fondoRedondeadoConBorde(bgSubAj, borderCard, 14, 1));
-        if (panelItemCompra != null) panelItemCompra.setBackground(fondoRedondeadoConBorde(bgSubAj, borderCard, 14, 1));
-        if (panelItemVib != null) panelItemVib.setBackground(fondoRedondeadoConBorde(bgSubAj, borderCard, 14, 1));
-
-        if (lblItemBarraGlass != null) lblItemBarraGlass.setTextColor(Color.parseColor(txtPri));
-        if (lblDescItemBarraGlass != null) lblDescItemBarraGlass.setTextColor(Color.parseColor(txtSec));
-        if (lblItemTurbo != null) lblItemTurbo.setTextColor(Color.parseColor(txtPri));
-        if (lblDescItemTurbo != null) lblDescItemTurbo.setTextColor(Color.parseColor(txtSec));
-        if (lblItemOrd != null) lblItemOrd.setTextColor(Color.parseColor(txtPri));
-        if (lblDescItemOrd != null) lblDescItemOrd.setTextColor(Color.parseColor(txtSec));
-        if (lblItemCompra != null) lblItemCompra.setTextColor(Color.parseColor(txtPri));
-        if (lblDescItemCompra != null) lblDescItemCompra.setTextColor(Color.parseColor(txtSec));
-        if (lblItemVib != null) lblItemVib.setTextColor(Color.parseColor(txtPri));
-        if (lblDescItemVib != null) lblDescItemVib.setTextColor(Color.parseColor(txtSec));
-
-        // Perfil (Tab 3)
-        if (cardPerfilPrincipal != null) cardPerfilPrincipal.setBackground(fondoRedondeadoConBorde(bgCard, borderCard, 18, 1));
-        if (lblNombrePerfil != null) lblNombrePerfil.setTextColor(Color.parseColor(txtPri));
-        if (boxPerfilDevice != null) boxPerfilDevice.setBackground(fondoRedondeadoConBorde(bgSubAj, borderCard, 12, 1));
-        if (boxPerfilCuentas != null) boxPerfilCuentas.setBackground(fondoRedondeadoConBorde(bgSubAj, borderCard, 12, 1));
-        if (boxPerfilClave != null) boxPerfilClave.setBackground(fondoRedondeadoConBorde(bgSubAj, borderCard, 12, 1));
-        if (lblValorClavePerfil != null) lblValorClavePerfil.setTextColor(Color.parseColor(txtPri));
-
-        actualizarTarjetasPreviewTema();
-        actualizarBotonesAjustes();
-        actualizarEstiloBarraFlotante();
-        actualizarEfectoBlurBarraGlass();
-        reconstruirListaComprasExitosas();
-        refrescarDatosVistaPerfil();
-        if (pestanaInferiorActual == 1) {
-            reconstruirFiltrosHistorial();
-        }
-    }
-
-    private void actualizarTarjetasPreviewTema() {
-        if (imgPrevOscuro == null) return;
-        imgPrevOscuro.setImageBitmap(crearImagenPreviewTema(0, temaActual == 0));
-        imgPrevZafiro.setImageBitmap(crearImagenPreviewTema(1, temaActual == 1));
-        imgPrevClaro.setImageBitmap(crearImagenPreviewTema(2, temaActual == 2));
-
-        if (panelBarraGlass != null) {
-            View vImg = panelBarraGlass.findViewWithTag("IMG_GLASS_PREVIEW");
-            if (vImg instanceof ImageView) {
-                ((ImageView) vImg).setImageBitmap(crearImagenPreviewBarraGlass(barraGlassActiva));
-            }
-        }
-
-        String bgSub = (temaActual == 1) ? "#162C56" : (temaActual == 2 ? "#F8FAFC" : "#202227");
-        String borderInact = colBordeTarjeta();
-        String txtPri = colTextoPrimario();
-        String txtSec = colTextoSecundario();
-
-        if (temaActual == 0) {
-            cardPrevOscuro.setBackground(fondoRedondeadoConBorde("#1E1B4B", "#6366F1", 14, 2));
-            txtPrevOscuro.setTextColor(Color.parseColor("#FFFFFF"));
-        } else {
-            cardPrevOscuro.setBackground(fondoRedondeadoConBorde(bgSub, borderInact, 14, 1));
-            txtPrevOscuro.setTextColor(Color.parseColor(txtSec));
-        }
-
-        if (temaActual == 1) {
-            cardPrevZafiro.setBackground(fondoRedondeadoConBorde("#172554", "#38BDF8", 14, 2));
-            txtPrevZafiro.setTextColor(Color.parseColor("#38BDF8"));
-        } else {
-            cardPrevZafiro.setBackground(fondoRedondeadoConBorde(bgSub, borderInact, 14, 1));
-            txtPrevZafiro.setTextColor(Color.parseColor(txtSec));
-        }
-
-        if (temaActual == 2) {
-            cardPrevClaro.setBackground(fondoRedondeadoConBorde("#E0F2FE", "#0284C7", 14, 2));
-            txtPrevClaro.setTextColor(Color.parseColor(txtPri));
-        } else {
-            cardPrevClaro.setBackground(fondoRedondeadoConBorde(bgSub, borderInact, 14, 1));
-            txtPrevClaro.setTextColor(Color.parseColor(txtSec));
-        }
-    }
-
-    private void actualizarBotonesAjustes() {
-        configurarBotonInterruptor(btnToggleBarraGlass, barraGlassActiva);
-        configurarBotonInterruptor(btnToggleTurbo, modoTurboSinImagenes);
-        configurarBotonInterruptor(btnToggleOrd, alertaOrdinariaActiva);
-        configurarBotonInterruptor(btnToggleCompra, alertaCompraActiva);
-    }
-
-    private void configurarBotonInterruptor(Button b, boolean activo) {
-        if (b == null) return;
-        if (activo) {
-            b.setText("ACTIVADO");
-            if (temaActual == 1) {
-                b.setTextColor(Color.parseColor("#38BDF8"));
-                b.setBackground(fondoRedondeadoConBorde("#1E3A8A", "#38BDF8", 10, 1));
-            } else if (temaActual == 2) {
-                b.setTextColor(Color.parseColor("#FFFFFF"));
-                b.setBackground(fondoRedondeadoConBorde("#0284C7", "#0369A1", 10, 1));
-            } else {
-                b.setTextColor(Color.parseColor("#4ADE80"));
-                b.setBackground(fondoRedondeadoConBorde("#14532D", "#22C55E", 10, 1));
-            }
-        } else {
-            b.setText("DESACTIVADO");
-            if (temaActual == 2) {
-                b.setTextColor(Color.parseColor("#64748B"));
-                b.setBackground(fondoRedondeadoConBorde("#E2E8F0", "#CBD5E1", 10, 1));
-            } else {
-                b.setTextColor(Color.parseColor("#FCA5A5"));
-                b.setBackground(fondoRedondeadoConBorde("#450A0A", "#EF4444", 10, 1));
-            }
-        }
-    }
-
-    private void cambiarPestanaInferior(int nuevaPestana) {
-        pestanaInferiorActual = Math.max(0, Math.min(3, nuevaPestana));
-        velocidadScrollSuavizada = 0f;
-        mostrarUOCultarBarraFlotante(false);
-
-        if (vistaPrincipalCuentas != null) {
-            vistaPrincipalCuentas.setTranslationX(0f);
-            vistaPrincipalCuentas.setVisibility(pestanaInferiorActual == 0 ? View.VISIBLE : View.GONE);
-        }
-        if (vistaHistorialScroll != null) {
-            vistaHistorialScroll.setTranslationX(0f);
-            vistaHistorialScroll.setVisibility(pestanaInferiorActual == 1 ? View.VISIBLE : View.GONE);
-        }
-        if (vistaAjustesScroll != null) {
-            vistaAjustesScroll.setTranslationX(0f);
-            vistaAjustesScroll.setVisibility(pestanaInferiorActual == 2 ? View.VISIBLE : View.GONE);
-        }
-        if (vistaPerfilScroll != null) {
-            vistaPerfilScroll.setTranslationX(0f);
-            vistaPerfilScroll.setVisibility(pestanaInferiorActual == 3 ? View.VISIBLE : View.GONE);
-        }
-
-        if (badgeEstado != null) {
-            badgeEstado.setVisibility(pestanaInferiorActual == 0 ? View.VISIBLE : View.GONE);
-        }
-
-        if (pestanaInferiorActual == 1) {
-            reconstruirFiltrosHistorial();
-            refrescarVistaHistorial();
-            reconstruirListaComprasExitosas();
-        } else if (pestanaInferiorActual == 3) {
-            refrescarDatosVistaPerfil();
-        }
-        actualizarEstiloBarraFlotante();
-        handler.postDelayed(this::actualizarEfectoBlurBarraGlass, 45);
-    }
-
-    private void actualizarEstiloBarraFlotante() {
-        String bgCard = colFondoTarjeta();
-        String borderCard = colBordeTarjeta();
-        String txtInact = barraGlassActiva
-                ? (temaActual == 2 ? "#334155" : "#CBD5E1")
-                : colTextoSecundario();
-        String acento = colAcentoTema();
-
-        boolean enCuentas = (pestanaInferiorActual == 0);
-        boolean enHist = (pestanaInferiorActual == 1);
-        boolean enAjustes = (pestanaInferiorActual == 2);
-        boolean enPerfil = (pestanaInferiorActual == 3);
-
-        if (barraFlotante != null) {
-            if (barraGlassActiva) {
-                barraFlotante.setBackground(fondoCristalIphone(temaActual == 2));
-                if (imgFondoBlurGlass != null) imgFondoBlurGlass.setVisibility(View.VISIBLE);
-            } else {
-                barraFlotante.setBackground(fondoRedondeadoConBorde(bgCard, borderCard, 22, 1));
-                if (imgFondoBlurGlass != null) imgFondoBlurGlass.setVisibility(View.GONE);
-            }
-        }
-
-        if (indicadorDeslizanteBarra != null) {
-            indicadorDeslizanteBarra.setBackground(barraGlassActiva
-                    ? fondoCapsulaActivaGlass(temaActual == 2)
-                    : fondoRedondeado(acento, 16));
-            indicadorDeslizanteBarra.animate()
-                    .translationX(pestanaInferiorActual * dp(71))
-                    .setDuration(190)
-                    .setInterpolator(new DecelerateInterpolator())
-                    .start();
-        }
-
-        navBtnCuentas.setBackgroundColor(Color.TRANSPARENT);
-        navIconCuentas.setImageDrawable(crearIconoVectorial("USERS", enCuentas ? "#FFFFFF" : txtInact, 15));
-        navTxtCuentas.setTextColor(Color.parseColor(enCuentas ? "#FFFFFF" : txtInact));
-
-        navBtnHistorial.setBackgroundColor(Color.TRANSPARENT);
-        navIconHistorial.setImageDrawable(crearIconoVectorial("HISTORY", enHist ? "#FFFFFF" : txtInact, 15));
-        navTxtHistorial.setTextColor(Color.parseColor(enHist ? "#FFFFFF" : txtInact));
-
-        navBtnAjustes.setBackgroundColor(Color.TRANSPARENT);
-        navIconAjustes.setImageDrawable(crearIconoVectorial("SETTINGS", enAjustes ? "#FFFFFF" : txtInact, 15));
-        navTxtAjustes.setTextColor(Color.parseColor(enAjustes ? "#FFFFFF" : txtInact));
-
-        if (navBtnPerfil != null) {
-            navBtnPerfil.setBackgroundColor(Color.TRANSPARENT);
-            navIconPerfil.setImageDrawable(crearIconoVectorial("PROFILE", enPerfil ? "#FFFFFF" : txtInact, 15));
-            navTxtPerfil.setTextColor(Color.parseColor(enPerfil ? "#FFFFFF" : txtInact));
-        }
-    }
-
-    // =========================================================================================
-    // INICIALIZACIÓN DE LOS 4 NAVEGADORES AISLADOS (CON BOTÓN DE MONTO POR CUENTA Y MODO TURBO)
-    // =========================================================================================
-    @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
-    private void inicializarLosCuatroNavegadores() {
-        for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
-            final SesionBot sesion = sesiones[i];
-
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setBackground(fondoRedondeadoConBorde("#18181B", "#2E3035", 6, 1));
-            card.setPadding(dp(2), dp(2), dp(2), dp(2));
-
-            LinearLayout headerMini = new LinearLayout(this);
-            headerMini.setOrientation(LinearLayout.HORIZONTAL);
-            headerMini.setGravity(Gravity.CENTER_VERTICAL);
-            headerMini.setBackgroundColor(Color.parseColor("#27272A"));
-            headerMini.setPadding(dp(5), dp(3), dp(4), dp(3));
-
-            TextView lblTit = crearTexto("Sin cuenta", "#9CA3AF", 10f, true);
-            lblTit.setSingleLine(true);
-            lblTit.setEllipsize(TextUtils.TruncateAt.END);
-
-            TextView lblEst = crearTexto("DETENIDO", "#9CA3AF", 8.5f, true);
-            lblEst.setGravity(Gravity.END);
-            lblEst.setSingleLine(true);
-
-            // Pequeño botón en la esquinita de cada cuenta para definir su monto de compra
-            TextView btnMontoMini = new TextView(this);
-            btnMontoMini.setText(sesion.montoCompra + "$");
-            btnMontoMini.setTextColor(Color.parseColor("#4ADE80"));
-            btnMontoMini.setTextSize(9.5f);
-            btnMontoMini.setTypeface(null, Typeface.BOLD);
-            btnMontoMini.setGravity(Gravity.CENTER);
-            btnMontoMini.setSingleLine(true);
-            btnMontoMini.setClickable(true);
-            btnMontoMini.setPadding(dp(6), dp(2), dp(6), dp(2));
-            btnMontoMini.setBackground(fondoRedondeadoConBorde("#14532D", "#22C55E", 6, 1));
-            btnMontoMini.setOnClickListener(v -> {
-                if (!sesion.activa) {
-                    Toast.makeText(this, "Agrega una cuenta primero para asignar su monto", Toast.LENGTH_SHORT).show();
-                    mostrarPopupCuenta();
-                } else {
-                    mostrarPopupMontoCuenta(sesion);
-                }
-            });
-
-            LinearLayout.LayoutParams lpMontoMini = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lpMontoMini.setMargins(dp(5), 0, 0, 0);
-
-            headerMini.addView(lblTit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            headerMini.addView(lblEst, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            headerMini.addView(btnMontoMini, lpMontoMini);
-
-            ProgressBar progMini = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-            progMini.setMax(100);
-            progMini.setProgress(0);
-            progMini.setProgressDrawable(crearDrawableBarraCarga("#18181B", "#38BDF8"));
-            progMini.setVisibility(View.GONE);
-
-            WebView wv = new WebView(this);
-            wv.setBackgroundColor(Color.parseColor("#18181B"));
-
-            configurarPerfilAisladoWebView(wv, i);
-
-            WebSettings ws = wv.getSettings();
-            ws.setJavaScriptEnabled(true);
-            ws.setDomStorageEnabled(true);
-            ws.setDatabaseEnabled(true);
-            ws.setLoadWithOverviewMode(true);
-            ws.setUseWideViewPort(true);
-            ws.setSupportZoom(true);
-            ws.setBuiltInZoomControls(true);
-            ws.setDisplayZoomControls(false);
-            ws.setBlockNetworkLoads(false);
-            ws.setTextZoom(nivelZoom);
-            if (modoTurboSinImagenes) {
-                ws.setBlockNetworkImage(true);
-                ws.setLoadsImagesAutomatically(false);
-            }
-            ws.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Slot/" + (i + 1));
-
-            CookieManager cm = CookieManager.getInstance();
-            cm.setAcceptCookie(true);
-            cm.setAcceptThirdPartyCookies(wv, true);
-
-            wv.setWebChromeClient(new WebChromeClient() {
-                @Override
-                public void onProgressChanged(WebView view, int newProgress) {
-                    sesion.progresoWeb = newProgress;
-                    sesion.cargandoWeb = (newProgress < 100);
-                    actualizarBarraCargaDeSesion(sesion);
-                    if (newProgress >= 55) {
-                        aplicarZoomASesion(sesion);
                     }
                 }
             });
-
-            wv.setWebViewClient(crearWebViewClientParaSesion(sesion, modoTurboSinImagenes));
 
             card.addView(headerMini, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -3669,13 +1990,17 @@ public class MainActivity extends Activity {
             sesion.btnMontoMini = btnMontoMini;
             sesion.barraProgresoMini = progMini;
             sesion.webView = wv;
-
-            wv.loadUrl(URL_LOGIN);
         }
 
         edtUrlBar.setText(URL_LOGIN);
         reorganizarVistasNavegadores();
-        log("[SISTEMA] Motor listo.");
+        log("[SISTEMA] Motor de alta velocidad listo.");
+    }
+
+    private void toggleConsola() {
+        consolaVisible = !consolaVisible;
+        consoleWrapper.setVisibility(consolaVisible ? View.VISIBLE : View.GONE);
+        btnFoldConsola.setText(consolaVisible ? "▼" : "▲");
     }
 
     private void actualizarBarraCargaDeSesion(SesionBot sesion) {
@@ -3754,7 +2079,6 @@ public class MainActivity extends Activity {
     private void sincronizarBarraUrlConSesionActiva() {
         final SesionBot obj = obtenerSesionControlUrl();
         if (obj == null || edtUrlBar == null) return;
-
         if (!edtUrlBar.hasFocus() && obj.ultimaUrlValida != null) {
             edtUrlBar.setText(obj.ultimaUrlValida);
         }
@@ -3801,6 +2125,9 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
+    // =========================================================================================
+    // INDICADORES, MOSAICO, NAVEGACIÓN Y GESTIÓN DE CUENTAS
+    // =========================================================================================
     private boolean hayAlgunaCuentaCorriendo() {
         for (SesionBot s : obtenerSesionesActivas()) {
             if (s.estaCorriendo()) return true;
@@ -3820,9 +2147,6 @@ public class MainActivity extends Activity {
         ArrayList<SesionBot> activas = obtenerSesionesActivas();
         int cantActivas = activas.isEmpty() ? 1 : activas.size();
         int cantCorriendo = contarCuentasCorriendo();
-        String acento = colAcentoTema();
-        String bgSub = colFondoSubPanel();
-        String txtSec = colTextoSecundario();
 
         if (badgeEstado != null) {
             if (cantCorriendo > 0) {
@@ -3837,9 +2161,9 @@ public class MainActivity extends Activity {
         }
 
         if (btnTabMosaico != null) {
-            ponerIconoYTexto(btnTabMosaico, crearIconoVectorial("GRID", slotEnfocado == -1 ? "#FFFFFF" : txtSec, 11), "Todas (" + cantActivas + ")");
-            btnTabMosaico.setBackground(fondoRedondeado(slotEnfocado == -1 ? acento : bgSub, 6));
-            btnTabMosaico.setTextColor(Color.parseColor(slotEnfocado == -1 ? "#FFFFFF" : txtSec));
+            ponerIconoYTexto(btnTabMosaico, crearIconoVectorial("GRID", slotEnfocado == -1 ? "#FFFFFF" : "#A1A1AA", 11), "Todas (" + cantActivas + ")");
+            btnTabMosaico.setBackground(fondoRedondeado(slotEnfocado == -1 ? "#0284C7" : "#27272A", 6));
+            btnTabMosaico.setTextColor(Color.parseColor(slotEnfocado == -1 ? "#FFFFFF" : "#A1A1AA"));
         }
 
         for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
@@ -3847,7 +2171,7 @@ public class MainActivity extends Activity {
             if (s == null || s.lblTituloMini == null) continue;
             boolean corriendo = s.estaCorriendo();
             Drawable dotNeon = crearCirculoNeon(corriendo, pulsoNeon, 9);
-            String colorTextoPanel = corriendo ? "#4ADE80" : txtSec;
+            String colorTextoPanel = corriendo ? "#4ADE80" : "#9CA3AF";
             String nombre = s.nombreMostrado();
 
             ponerIconoYTexto(s.lblTituloMini, dotNeon, nombre);
@@ -3864,15 +2188,13 @@ public class MainActivity extends Activity {
 
             if (s.btnTabSelector != null) {
                 s.btnTabSelector.setText(nombre);
-                s.btnTabSelector.setTextColor(Color.parseColor(slotEnfocado == i ? "#FFFFFF" : txtSec));
+                s.btnTabSelector.setTextColor(Color.parseColor(slotEnfocado == i ? "#FFFFFF" : "#A1A1AA"));
                 s.btnTabSelector.setGravity(Gravity.CENTER);
                 s.btnTabSelector.setVisibility(s.activa || (activas.isEmpty() && i == 0) ? View.VISIBLE : View.GONE);
-
-                boolean tabSeleccionada = (slotEnfocado == i);
-                if (tabSeleccionada) {
-                    s.btnTabSelector.setBackground(fondoRedondeadoConBorde(temaActual == 2 ? "#0284C7" : "#1E293B", acento, 6, 1));
+                if (slotEnfocado == i) {
+                    s.btnTabSelector.setBackground(fondoRedondeadoConBorde("#1E293B", "#0284C7", 6, 1));
                 } else {
-                    s.btnTabSelector.setBackground(fondoRedondeado(bgSub, 6));
+                    s.btnTabSelector.setBackground(fondoRedondeado("#27272A", 6));
                 }
             }
         }
@@ -3894,7 +2216,6 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // Si hay una cuenta marcada con el borde verde oscuro neón, DETENER opera solo sobre esa cuenta
         if (slotSeleccionadoBorde >= 0 && slotSeleccionadoBorde < MAX_CUENTAS_SIMULTANEAS && sesiones[slotSeleccionadoBorde].activa) {
             SesionBot sel = sesiones[slotSeleccionadoBorde];
             boolean corriendo = sel.estaCorriendo();
@@ -3958,12 +2279,10 @@ public class MainActivity extends Activity {
             for (SesionBot s : activas) {
                 if (s.slotIndex == slotEnfocado) {
                     s.barraCabeceraMini.setVisibility(View.VISIBLE);
-                    LinearLayout.LayoutParams lpFull = new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-                    filaMosaicoSup.addView(s.tarjetaCompleta, lpFull);
+                    filaMosaicoSup.addView(s.tarjetaCompleta, new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
                 } else {
-                    LinearLayout.LayoutParams lpBg = new LinearLayout.LayoutParams(1, 1);
-                    filaMosaicoSup.addView(s.tarjetaCompleta, lpBg);
+                    filaMosaicoSup.addView(s.tarjetaCompleta, new LinearLayout.LayoutParams(1, 1));
                 }
             }
             return;
@@ -3983,8 +2302,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 2; i++) {
                 SesionBot s = activas.get(i);
                 s.barraCabeceraMini.setVisibility(View.VISIBLE);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
                 lp.setMargins(dp(1), dp(1), dp(1), dp(1));
                 filaMosaicoSup.addView(s.tarjetaCompleta, lp);
             }
@@ -3994,15 +2312,13 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 2; i++) {
                 SesionBot s = activas.get(i);
                 s.barraCabeceraMini.setVisibility(View.VISIBLE);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
                 lp.setMargins(dp(1), dp(1), dp(1), dp(1));
                 filaMosaicoSup.addView(s.tarjetaCompleta, lp);
             }
             SesionBot s2 = activas.get(2);
             s2.barraCabeceraMini.setVisibility(View.VISIBLE);
-            LinearLayout.LayoutParams lpInf = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            LinearLayout.LayoutParams lpInf = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
             lpInf.setMargins(dp(1), dp(1), dp(1), dp(1));
             filaMosaicoInf.addView(s2.tarjetaCompleta, lpInf);
         } else {
@@ -4011,16 +2327,14 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 2; i++) {
                 SesionBot s = activas.get(i);
                 s.barraCabeceraMini.setVisibility(View.VISIBLE);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
                 lp.setMargins(dp(1), dp(1), dp(1), dp(1));
                 filaMosaicoSup.addView(s.tarjetaCompleta, lp);
             }
             for (int i = 2; i < 4; i++) {
                 SesionBot s = activas.get(i);
                 s.barraCabeceraMini.setVisibility(View.VISIBLE);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
                 lp.setMargins(dp(1), dp(1), dp(1), dp(1));
                 filaMosaicoInf.addView(s.tarjetaCompleta, lp);
             }
@@ -4054,23 +2368,29 @@ public class MainActivity extends Activity {
         iv.setBackground(fondoRedondeado("#202124", 14));
         iv.setOnClickListener(v -> {
             iv.setBackground(fondoRedondeado("#3C4043", 14));
-            handler.postDelayed(() -> iv.setBackground(fondoRedondeado(colFondoTarjeta(), 14)), 180);
+            handler.postDelayed(() -> iv.setBackground(fondoRedondeado("#202124", 14)), 180);
             if (accion != null) accion.run();
         });
         return iv;
     }
 
     private void toggleBarraZoomChrome() {
-        if (barraZoomDesplegable.getVisibility() == View.VISIBLE) {
-            barraZoomDesplegable.setVisibility(View.GONE);
-        } else {
-            barraZoomDesplegable.setVisibility(View.VISIBLE);
+        barraZoomDesplegable.setVisibility(
+                barraZoomDesplegable.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+    }
+
+    private void retrocederSesionIndividual(final SesionBot s) {
+        if (s == null || s.webView == null) return;
+        s.webView.stopLoading();
+        if (s.webView.canGoBack()) {
+            s.webView.goBack();
+            logCuenta(s, "[NAV] Retrocediendo a la pagina anterior...");
         }
     }
 
     private void forzarRecargaCuentaSeleccionada() {
         if (!hayInternetDisponible()) {
-            log("[RED] Sin internet en el telefono. Las paginas se mantienen quietas.");
+            log("[RED] Sin internet en el telefono.");
             return;
         }
         ArrayList<SesionBot> activas = obtenerSesionesActivas();
@@ -4088,15 +2408,6 @@ public class MainActivity extends Activity {
         } else {
             recargarSesionIndividual(sesiones[0]);
             log("[NAV] Recargando pagina...");
-        }
-    }
-
-    private void retrocederSesionIndividual(final SesionBot s) {
-        if (s == null || s.webView == null) return;
-        s.webView.stopLoading();
-        if (s.webView.canGoBack()) {
-            s.webView.goBack();
-            logCuenta(s, "[NAV] Retrocediendo a la pagina anterior...");
         }
     }
 
@@ -4123,7 +2434,6 @@ public class MainActivity extends Activity {
         for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
             aplicarZoomASesion(sesiones[i]);
         }
-        log("[ZOOM] Zoom ajustado a: " + nivelZoom + "%");
     }
 
     private void aplicarZoomASesion(SesionBot s) {
@@ -4167,9 +2477,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    // =========================================================================================
-    // CONTROL DE RED INDIVIDUAL POR NAVEGADOR
-    // =========================================================================================
     @SuppressWarnings("deprecation")
     private boolean hayInternetDisponible() {
         try {
@@ -4200,23 +2507,26 @@ public class MainActivity extends Activity {
                 public void onLost(Network network) {
                     runOnUiThread(() -> {
                         for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
-                            if (sesiones[i].webView != null) {
-                                sesiones[i].webView.stopLoading();
-                            }
+                            if (sesiones[i].webView != null) sesiones[i].webView.stopLoading();
                         }
                         if (!avisoSinInternetMostrado) {
                             avisoSinInternetMostrado = true;
-                            log("[RED] Internet desconectado. Cuentas en espera sin error.");
+                            log("[RED] Internet desconectado.");
                         }
                     });
                 }
 
                 @Override
                 public void onAvailable(Network network) {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            cm.bindProcessToNetwork(network);
+                        }
+                    } catch (Throwable ignored) {}
                     runOnUiThread(() -> {
                         if (avisoSinInternetMostrado) {
                             avisoSinInternetMostrado = false;
-                            log("[RED] Internet restablecido. Retomando vigilancia...");
+                            log("[RED] Internet restablecido.");
                             long ahora = System.currentTimeMillis();
                             for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
                                 sesiones[i].tiempoEstadoMs = ahora;
@@ -4233,8 +2543,7 @@ public class MainActivity extends Activity {
     private void reiniciarConexionIndividual(final SesionBot s, final boolean esManual) {
         if (s == null || s.microCortePropio) return;
         s.microCortePropio = true;
-        logCuenta(s, "[RED] Reiniciando conexion interna solo para esta cuenta...");
-
+        logCuenta(s, "[RED] Reiniciando conexion interna...");
         final WebView wv = s.webView;
         if (wv != null) {
             try {
@@ -4243,7 +2552,6 @@ public class MainActivity extends Activity {
                 evaluarJS(s, "if(window.stop){try{window.stop();}catch(e){}}", null);
             } catch (Exception ignored) {}
         }
-
         handler.postDelayed(() -> {
             if (wv != null) {
                 try {
@@ -4254,30 +2562,8 @@ public class MainActivity extends Activity {
             if (esManual && s.estaCorriendo() && s.estadoActual == EstadoBot.CERRANDO_SESION) {
                 s.accionEnCurso = false;
             }
-            logCuenta(s, "[RED] Conexion interna restablecida.");
-        }, 1400);
-    }
-
-    private void mantenerPaginaQuietaSinError(WebView view) {
-        try {
-            view.stopLoading();
-            if (view.canGoBack()) {
-                view.goBack();
-            }
-        } catch (Exception ignored) {}
-    }
-
-    private void actualizarDistribucionAlturas() {
-        LinearLayout.LayoutParams lpPanel = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpPanel.setMargins(dp(8), dp(2), dp(8), dp(4));
-        panelControlContainer.setLayoutParams(lpPanel);
-
-        // El navegador web ocupa todo el espacio disponible hasta justo encima de la barra flotante
-        LinearLayout.LayoutParams lpWeb = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        lpWeb.setMargins(dp(8), dp(2), dp(8), dp(58));
-        webViewContainer.setLayoutParams(lpWeb);
+            logCuenta(s, "[RED] Conexion restablecida.");
+        }, 1200);
     }
 
     private TextView crearTexto(String texto, String colorHex, float sizeSp, boolean bold) {
@@ -4309,9 +2595,6 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    // =========================================================================================
-    // GESTIÓN DE CUENTAS ("X Cuentas Registradas") CON MONTO INDEPENDIENTE POR CUENTA
-    // =========================================================================================
     private void togglePrivacidadUsuario() {
         usuarioOculto = !usuarioOculto;
         actualizarTextoBotonUsuario();
@@ -4320,19 +2603,10 @@ public class MainActivity extends Activity {
 
     private void actualizarTextoBotonUsuario() {
         if (btnCuenta == null || btnOjoPrivacidad == null) return;
-        ArrayList<SesionBot> activas = obtenerSesionesActivas();
-        int n = activas.size();
-        String textoCont;
-        if (n == 0) {
-            textoCont = "0 Cuentas Registradas";
-        } else if (n == 1) {
-            textoCont = "1 Cuenta Registrada";
-        } else {
-            textoCont = n + " Cuentas Registradas";
-        }
+        int n = obtenerSesionesActivas().size();
+        String textoCont = (n == 0) ? "0 Cuentas Registradas" : (n == 1 ? "1 Cuenta Registrada" : (n + " Cuentas Registradas"));
         ponerIconoYTexto(btnCuenta, crearIconoVectorial("USERS", "#38BDF8", 14), textoCont);
-        ponerIconoYTexto(btnOjoPrivacidad, crearIconoVectorial(usuarioOculto ? "EYE_OFF" : "EYE", colTextoPrimario(), 14), "");
-        refrescarDatosVistaPerfil();
+        ponerIconoYTexto(btnOjoPrivacidad, crearIconoVectorial(usuarioOculto ? "EYE_OFF" : "EYE", "#F4F4F5", 14), "");
     }
 
     private JSONObject obtenerCuentasGuardadas() {
@@ -4374,7 +2648,7 @@ public class MainActivity extends Activity {
             sesiones[i].cedula = "";
             sesiones[i].usuario = "";
             sesiones[i].contrasena = "";
-            sesiones[i].montoCompra = 500;
+            sesiones[i].montoCompra = MONTO_DEFECTO;
         }
 
         int slot = 0;
@@ -4388,18 +2662,29 @@ public class MainActivity extends Activity {
                     sesiones[slot].cedula = d.optString("cedula", "");
                     sesiones[slot].usuario = d.optString("usuario", "");
                     sesiones[slot].contrasena = d.optString("clave", "");
-                    int mCuenta = d.optInt("monto", 500);
-                    sesiones[slot].montoCompra = esMontoValido(mCuenta) ? mCuenta : 500;
+                    int mCuenta = d.optInt("monto", MONTO_DEFECTO);
+                    sesiones[slot].montoCompra = esMontoValido(mCuenta) ? mCuenta : MONTO_DEFECTO;
                     slot++;
                 }
             }
         }
 
+        // Cargar URL_LOGIN solo en las cuentas activas (o en el panel 0 si no hay cuentas) para usar el 100% del ancho de banda en ellas
+        boolean algunaActiva = false;
+        for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
+            if (sesiones[i].activa) {
+                algunaActiva = true;
+                if (sesiones[i].webView != null && (sesiones[i].webView.getUrl() == null || sesiones[i].webView.getUrl().isEmpty())) {
+                    sesiones[i].webView.loadUrl(URL_LOGIN);
+                }
+            }
+        }
+        if (!algunaActiva && sesiones[0].webView != null && (sesiones[0].webView.getUrl() == null || sesiones[0].webView.getUrl().isEmpty())) {
+            sesiones[0].webView.loadUrl(URL_LOGIN);
+        }
+
         actualizarTextoBotonUsuario();
         reorganizarVistasNavegadores();
-        if (pestanaInferiorActual == 1) {
-            reconstruirFiltrosHistorial();
-        }
     }
 
     private void toggleCampoOjo(EditText edt, Button btn) {
@@ -4456,7 +2741,7 @@ public class MainActivity extends Activity {
                 final String usrKey = kIt.next();
                 JSONObject objC = cuentasObj.optJSONObject(usrKey);
                 String cedInfo = objC != null ? (objC.optString("tipo_doc", "V") + "-" + objC.optString("cedula", "")) : "";
-                int montoInfo = (objC != null && esMontoValido(objC.optInt("monto", 500))) ? objC.optInt("monto", 500) : 500;
+                int montoInfo = (objC != null && esMontoValido(objC.optInt("monto", MONTO_DEFECTO))) ? objC.optInt("monto", MONTO_DEFECTO) : MONTO_DEFECTO;
 
                 LinearLayout filaChk = new LinearLayout(this);
                 filaChk.setOrientation(LinearLayout.HORIZONTAL);
@@ -4488,7 +2773,7 @@ public class MainActivity extends Activity {
                 btnMontoFila.setGravity(Gravity.CENTER);
                 btnMontoFila.setPadding(dp(8), dp(3), dp(8), dp(3));
                 btnMontoFila.setBackground(fondoRedondeadoConBorde("#14532D", "#22C55E", 6, 1));
-                btnMontoFila.setOnClickListener(v -> mostrarPopupMontoGenerico(usrKey, usrKey, montoInfo, (nuevoMonto) -> {
+                btnMontoFila.setOnClickListener(v -> mostrarPopupMontoGenerico(usrKey, montoInfo, (nuevoMonto) -> {
                     try {
                         JSONObject cObj = cuentasObj.optJSONObject(usrKey);
                         if (cObj != null) {
@@ -4528,7 +2813,7 @@ public class MainActivity extends Activity {
             listaNombres.clear();
             listaNombres.add("Agregar Cuenta");
             Iterator<String> keys = cuentasObj.keys();
-            while (keys.hasNext()) { listaNombres.add(keys.next()); }
+            while (keys.hasNext()) listaNombres.add(keys.next());
         };
         actualizarSelectorNombres.run();
 
@@ -4537,7 +2822,6 @@ public class MainActivity extends Activity {
 
         LinearLayout filaSel = new LinearLayout(this);
         filaSel.setOrientation(LinearLayout.HORIZONTAL);
-
         final Button btnSelectCuenta = crearBoton(cuentaSeleccionada[0] + "  ▼", "#27272A", "#F4F4F5", 12, null);
         LinearLayout.LayoutParams lpSel = new LinearLayout.LayoutParams(0, dp(38), 1f);
         lpSel.setMargins(0, 0, dp(6), 0);
@@ -4549,14 +2833,12 @@ public class MainActivity extends Activity {
 
         final String[] tiposDocArray = {"V", "E", "J", "P", "G", "C", "R"};
         final Button btnTipoDoc = crearBoton(tipoSeleccionado[0] + " ▼", "#27272A", "#F4F4F5", 12, null);
-        btnTipoDoc.setOnClickListener(v -> {
-            new AlertDialog.Builder(this)
-                    .setTitle("Tipo de Documento")
-                    .setItems(tiposDocArray, (d, which) -> {
-                        tipoSeleccionado[0] = tiposDocArray[which];
-                        btnTipoDoc.setText(tipoSeleccionado[0] + " ▼");
-                    }).show();
-        });
+        btnTipoDoc.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Tipo de Documento")
+                .setItems(tiposDocArray, (d, which) -> {
+                    tipoSeleccionado[0] = tiposDocArray[which];
+                    btnTipoDoc.setText(tipoSeleccionado[0] + " ▼");
+                }).show());
 
         final EditText edtCedula = new EditText(this);
         edtCedula.setHint("Cédula");
@@ -4593,7 +2875,6 @@ public class MainActivity extends Activity {
 
         final Button btnOjoUsr = crearBotonConIcono("EYE", "", "#52525B", "#F4F4F5", 12, null);
         btnOjoUsr.setOnClickListener(v -> toggleCampoOjo(edtUsuario, btnOjoUsr));
-
         filaUsr.addView(edtUsuario, lpEdt);
         filaUsr.addView(btnOjoUsr, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
@@ -4612,7 +2893,6 @@ public class MainActivity extends Activity {
 
         final Button btnOjoClv = crearBotonConIcono("EYE_OFF", "", "#27272A", "#F4F4F5", 12, null);
         btnOjoClv.setOnClickListener(v -> toggleCampoOjo(edtClave, btnOjoClv));
-
         filaClv.addView(edtClave, lpEdt);
         filaClv.addView(btnOjoClv, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
@@ -4655,7 +2935,6 @@ public class MainActivity extends Activity {
                 edtCedula.setText(""); edtUsuario.setText(""); edtClave.setText("");
                 refrescarListaCheckboxes[0].run();
                 cargarCuentasActivasGuardadas();
-                log("[SISTEMA] Cuenta eliminada: " + sel);
             }
         });
         filaSel.addView(btnEliminar, new LinearLayout.LayoutParams(dp(42), dp(38)));
@@ -4669,19 +2948,18 @@ public class MainActivity extends Activity {
             String u = edtUsuario.getText().toString().trim();
             String c = edtCedula.getText().toString().trim();
             String p = edtClave.getText().toString().trim();
-            String t = tipoSeleccionado[0];
             if (u.isEmpty() || c.isEmpty() || p.isEmpty()) {
                 Toast.makeText(this, "Completa Cédula, Usuario y Contraseña", Toast.LENGTH_SHORT).show();
                 return;
             }
             try {
-                int montoPrevio = 500;
+                int montoPrevio = MONTO_DEFECTO;
                 JSONObject existente = cuentasObj.optJSONObject(u);
-                if (existente != null && esMontoValido(existente.optInt("monto", 500))) {
-                    montoPrevio = existente.optInt("monto", 500);
+                if (existente != null && esMontoValido(existente.optInt("monto", MONTO_DEFECTO))) {
+                    montoPrevio = existente.optInt("monto", MONTO_DEFECTO);
                 }
                 JSONObject nuevo = new JSONObject();
-                nuevo.put("tipo_doc", t);
+                nuevo.put("tipo_doc", tipoSeleccionado[0]);
                 nuevo.put("cedula", c);
                 nuevo.put("usuario", u);
                 nuevo.put("clave", p);
@@ -4709,10 +2987,10 @@ public class MainActivity extends Activity {
             String pPend = edtClave.getText().toString().trim();
             if (!uPend.isEmpty() && !cPend.isEmpty() && !pPend.isEmpty()) {
                 try {
-                    int montoPrevio = 500;
+                    int montoPrevio = MONTO_DEFECTO;
                     JSONObject existente = cuentasObj.optJSONObject(uPend);
-                    if (existente != null && esMontoValido(existente.optInt("monto", 500))) {
-                        montoPrevio = existente.optInt("monto", 500);
+                    if (existente != null && esMontoValido(existente.optInt("monto", MONTO_DEFECTO))) {
+                        montoPrevio = existente.optInt("monto", MONTO_DEFECTO);
                     }
                     JSONObject nuevo = new JSONObject();
                     nuevo.put("tipo_doc", tipoSeleccionado[0]);
@@ -4729,176 +3007,19 @@ public class MainActivity extends Activity {
             }
             guardarNombresCuentasActivasPrefs(activasSeleccionadas);
             cargarCuentasActivasGuardadas();
-            log("[SISTEMA] Cuentas registradas listas: " + activasSeleccionadas.size());
             dialog.dismiss();
         });
         layout.addView(btnAplicar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
         dialog.show();
     }
 
-    // =========================================================================================
-    // HISTORIAL DE CONSOLA Y COMPRAS EXITOSAS (PESTAÑA HISTORIAL)
-    // =========================================================================================
-    private void cargarComprasExitosasGuardadas() {
-        listaComprasExitosas.clear();
-        try {
-            JSONArray arr = new JSONArray(prefs.getString("compras_exitosas_json", "[]"));
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o != null) {
-                    listaComprasExitosas.add(new RegistroCompraExitosa(
-                            o.optString("usuario", ""), o.optString("cedula", ""),
-                            o.optString("fechaHora", ""), o.optString("montoUsd", "500$"),
-                            o.optString("tasaBcv", "--"), o.optString("codigoOp", "--")));
-                }
-            }
-        } catch (Exception ignored) {}
-        reconstruirListaComprasExitosas();
-    }
-
-    private void guardarComprasExitosasPrefs() {
-        JSONArray arr = new JSONArray();
-        for (RegistroCompraExitosa r : listaComprasExitosas) {
-            try {
-                JSONObject o = new JSONObject();
-                o.put("usuario", r.usuario);
-                o.put("cedula", r.cedula);
-                o.put("fechaHora", r.fechaHora);
-                o.put("montoUsd", r.montoUsd);
-                o.put("tasaBcv", r.tasaBcv);
-                o.put("codigoOp", r.codigoOperacion);
-                arr.put(o);
-            } catch (Exception ignored) {}
-        }
-        prefs.edit().putString("compras_exitosas_json", arr.toString()).apply();
-    }
-
-    private void registrarNuevaCompraExitosa(final SesionBot s, final String montoFinalStr, final String tasaStr, final String codigoStr) {
-        final String fechaHora = new SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(new Date());
-        runOnUiThread(() -> {
-            listaComprasExitosas.add(0, new RegistroCompraExitosa(
-                    s.usuario, s.tipoDoc + "-" + s.cedula, fechaHora, montoFinalStr,
-                    (tasaStr == null || tasaStr.isEmpty()) ? s.ultimaTasaLeida : tasaStr,
-                    (codigoStr == null || codigoStr.isEmpty()) ? s.ultimoCodigoOpLeido : codigoStr));
-            if (listaComprasExitosas.size() > 60) listaComprasExitosas.remove(listaComprasExitosas.size() - 1);
-            guardarComprasExitosasPrefs();
-            reconstruirListaComprasExitosas();
-        });
-    }
-
-    private void reconstruirListaComprasExitosas() {
-        if (contenedorComprasExitosas == null) return;
-        contenedorComprasExitosas.removeAllViews();
-        String bgCard = colFondoTarjeta();
-        String bgSub = colFondoSubPanel();
-        String borderCard = colBordeTarjeta();
-        String txtPri = colTextoPrimario();
-        String txtSec = colTextoSecundario();
-
-        if (listaComprasExitosas.isEmpty()) {
-            TextView tvVacio = crearTexto("Aún no hay compras registradas en este dispositivo.", txtSec, 11.5f, false);
-            tvVacio.setPadding(dp(14), dp(14), dp(14), dp(14));
-            tvVacio.setBackground(fondoRedondeadoConBorde(bgCard, borderCard, 12, 1));
-            contenedorComprasExitosas.addView(tvVacio);
-            return;
-        }
-
-        for (final RegistroCompraExitosa item : listaComprasExitosas) {
-            LinearLayout cardCompra = new LinearLayout(this);
-            cardCompra.setOrientation(LinearLayout.VERTICAL);
-            cardCompra.setPadding(dp(12), dp(10), dp(12), dp(10));
-            cardCompra.setBackground(fondoRedondeadoConBorde(bgCard, "#22C55E", 12, 1));
-            LinearLayout.LayoutParams lpC = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lpC.setMargins(0, 0, 0, dp(8));
-
-            LinearLayout fila1 = new LinearLayout(this);
-            fila1.setOrientation(LinearLayout.HORIZONTAL);
-            fila1.setGravity(Gravity.CENTER_VERTICAL);
-            TextView tvUser = crearTexto(item.usuario + " (" + item.cedula + ")", "#4ADE80", 13f, true);
-            TextView tvMonto = crearTexto(item.montoUsd, "#00FF66", 13.5f, true);
-            fila1.addView(tvUser, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            fila1.addView(tvMonto);
-            cardCompra.addView(fila1);
-
-            TextView tvDetalles = crearTexto("Código Op: #" + item.codigoOperacion + "   •   Tasa BCV: " + item.tasaBcv + " Bs/$", txtPri, 11.5f, true);
-            tvDetalles.setPadding(0, dp(4), 0, dp(2));
-            cardCompra.addView(tvDetalles);
-
-            LinearLayout filaInf = new LinearLayout(this);
-            filaInf.setOrientation(LinearLayout.HORIZONTAL);
-            filaInf.setGravity(Gravity.CENTER_VERTICAL);
-            TextView tvFecha = crearTexto("Fecha: " + item.fechaHora + "  •  Estado: APROBADO", txtSec, 10.5f, false);
-            Button btnCopiarComprobante = crearBoton("Copiar", bgSub, "#38BDF8", 10f, () -> {
-                String resumen = "Compra Ordinaria Aprobada - Banco del Tesoro\nCuenta: " + item.usuario + " (" + item.cedula + ")\nMonto Pactado: " + item.montoUsd + "\nTasa BCV: " + item.tasaBcv + "\nCódigo Operación: #" + item.codigoOperacion + "\nEmisión: " + item.fechaHora;
-                ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cb != null) {
-                    cb.setPrimaryClip(ClipData.newPlainText("Comprobante BT", resumen));
-                    Toast.makeText(this, "Comprobante copiado al portapapeles", Toast.LENGTH_SHORT).show();
-                }
-            });
-            filaInf.addView(tvFecha, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            filaInf.addView(btnCopiarComprobante, new LinearLayout.LayoutParams(dp(68), dp(26)));
-            cardCompra.addView(filaInf);
-            contenedorComprasExitosas.addView(cardCompra, lpC);
-        }
-    }
-
-    private void reconstruirFiltrosHistorial() {
-        if (barraFiltrosHistorial == null) return;
-        barraFiltrosHistorial.removeAllViews();
-        String acento = colAcentoTema();
-        String bgInact = colFondoSubPanel();
-        String txtInact = colTextoSecundario();
-
-        Button btnAll = crearBoton("TODAS", filtroHistorialSlot == -1 ? acento : bgInact,
-                filtroHistorialSlot == -1 ? "#FFFFFF" : txtInact, 10f, () -> {
-                    filtroHistorialSlot = -1;
-                    reconstruirFiltrosHistorial();
-                    refrescarVistaHistorial();
-                });
-        LinearLayout.LayoutParams lpF = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
-        lpF.setMargins(0, 0, dp(6), 0);
-        btnAll.setPadding(dp(12), 0, dp(12), 0);
-        barraFiltrosHistorial.addView(btnAll, lpF);
-
-        for (SesionBot s : obtenerSesionesActivas()) {
-            boolean sel = (filtroHistorialSlot == s.slotIndex);
-            Button bUsr = crearBoton(s.nombreMostrado(), sel ? acento : bgInact, sel ? "#FFFFFF" : txtInact, 10f, () -> {
-                filtroHistorialSlot = s.slotIndex;
-                reconstruirFiltrosHistorial();
-                refrescarVistaHistorial();
-            });
-            bUsr.setPadding(dp(12), 0, dp(12), 0);
-            barraFiltrosHistorial.addView(bUsr, lpF);
-        }
-    }
-
-    private void refrescarVistaHistorial() {
-        if (txtHistorialConsola == null) return;
-        StringBuilder sb = new StringBuilder();
-        for (EntradaLog e : historialGlobalLogs) {
-            if (filtroHistorialSlot == -1 || filtroHistorialSlot == e.slotIndex) {
-                String nombre = (e.slotIndex >= 0 && e.slotIndex < MAX_CUENTAS_SIMULTANEAS)
-                        ? sesiones[e.slotIndex].nombreMostrado()
-                        : e.usuario;
-                sb.append("[").append(e.hora).append("] [").append(nombre).append("] ").append(e.mensaje).append("\n");
-            }
-        }
-        txtHistorialConsola.setText(sb.toString());
-        if (scrollHistorialConsola != null) {
-            scrollHistorialConsola.post(() -> scrollHistorialConsola.fullScroll(View.FOCUS_DOWN));
-        }
-    }
-
     private void log(String msg) {
         final String hora = new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date());
         final String limpio = msg.replaceAll("[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\u2600-\\u27BF]", "").trim();
         runOnUiThread(() -> {
-            historialGlobalLogs.add(new EntradaLog(-1, "SISTEMA", hora, limpio));
-            if (historialGlobalLogs.size() > 500) historialGlobalLogs.remove(0);
-            if (pestanaInferiorActual == 1 && filtroHistorialSlot == -1 && txtHistorialConsola != null) {
-                txtHistorialConsola.append("[" + hora + "] [SISTEMA] " + limpio + "\n");
-                scrollHistorialConsola.post(() -> scrollHistorialConsola.fullScroll(View.FOCUS_DOWN));
+            if (txtConsola != null) {
+                txtConsola.append(hora + "  " + limpio + "\n");
+                if (consolaVisible) scrollConsola.post(() -> scrollConsola.fullScroll(View.FOCUS_DOWN));
             }
         });
     }
@@ -4907,17 +3028,15 @@ public class MainActivity extends Activity {
         final String hora = new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date());
         final String limpio = msg.replaceAll("[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\u2600-\\u27BF]", "").trim();
         runOnUiThread(() -> {
-            historialGlobalLogs.add(new EntradaLog(s.slotIndex, s.usuario, hora, limpio));
-            if (historialGlobalLogs.size() > 500) historialGlobalLogs.remove(0);
-            if (pestanaInferiorActual == 1 && (filtroHistorialSlot == -1 || filtroHistorialSlot == s.slotIndex) && txtHistorialConsola != null) {
-                txtHistorialConsola.append("[" + hora + "] [" + s.nombreMostrado() + "] " + limpio + "\n");
-                scrollHistorialConsola.post(() -> scrollHistorialConsola.fullScroll(View.FOCUS_DOWN));
+            if (txtConsola != null) {
+                txtConsola.append(hora + "  [" + s.nombreMostrado() + "] " + limpio + "\n");
+                if (consolaVisible) scrollConsola.post(() -> scrollConsola.fullScroll(View.FOCUS_DOWN));
             }
         });
     }
 
     // =========================================================================================
-    // ESTADOS, ENCENDIDO Y DETENCIÓN SELECTIVA (POR BORDE VERDE NEÓN O GLOBAL)
+    // MOTOR DEL BOT (SIN TECLADO AUTOMÁTICO + CIERRE EN 1 INTENTO + ALTA VELOCIDAD)
     // =========================================================================================
     private void cambiarEstado(SesionBot s, EstadoBot nuevoEstado) {
         s.estadoActual = nuevoEstado;
@@ -4925,14 +3044,8 @@ public class MainActivity extends Activity {
         s.accionEnCurso = false;
 
         String txtEst = nombreCortoEstado(nuevoEstado);
-        String colHex;
-        if (nuevoEstado == EstadoBot.DETENIDO) {
-            colHex = "#9CA3AF";
-        } else if (nuevoEstado == EstadoBot.VIGILANDO || nuevoEstado == EstadoBot.COMPRANDO) {
-            colHex = "#4ADE80";
-        } else {
-            colHex = "#38BDF8";
-        }
+        String colHex = (nuevoEstado == EstadoBot.DETENIDO) ? "#9CA3AF"
+                : ((nuevoEstado == EstadoBot.VIGILANDO || nuevoEstado == EstadoBot.COMPRANDO) ? "#4ADE80" : "#38BDF8");
 
         if (s.lblEstadoMini != null) {
             s.lblEstadoMini.setText(txtEst);
@@ -4971,21 +3084,21 @@ public class MainActivity extends Activity {
     private void accionBotonIniciar() {
         ArrayList<SesionBot> activas = obtenerSesionesActivas();
         if (activas.isEmpty()) {
-            log("[ERROR] Registra y selecciona al menos 1 cuenta antes de iniciar.");
             mostrarPopupCuenta();
             return;
         }
+        concentrarRedAlMaximoEnEstePrograma(true);
 
         if (slotSeleccionadoBorde >= 0 && slotSeleccionadoBorde < MAX_CUENTAS_SIMULTANEAS && sesiones[slotSeleccionadoBorde].activa) {
             SesionBot s = sesiones[slotSeleccionadoBorde];
             slotInspeccionadoUrl = s.slotIndex;
             iniciarSesionIndividual(s);
-            logCuenta(s, "[SISTEMA] Cuenta iniciada individualmente.");
+            logCuenta(s, "[SISTEMA] Cuenta iniciada.");
         } else if (slotEnfocado >= 0 && slotEnfocado < MAX_CUENTAS_SIMULTANEAS && sesiones[slotEnfocado].activa) {
             SesionBot s = sesiones[slotEnfocado];
             slotInspeccionadoUrl = s.slotIndex;
             iniciarSesionIndividual(s);
-            logCuenta(s, "[SISTEMA] Cuenta iniciada individualmente.");
+            logCuenta(s, "[SISTEMA] Cuenta iniciada.");
         } else {
             int iniciadas = 0;
             for (SesionBot s : activas) {
@@ -5016,13 +3129,13 @@ public class MainActivity extends Activity {
         if (slotSeleccionadoBorde >= 0 && slotSeleccionadoBorde < MAX_CUENTAS_SIMULTANEAS && sesiones[slotSeleccionadoBorde].activa) {
             SesionBot s = sesiones[slotSeleccionadoBorde];
             detenerSesionIndividual(s);
-            logCuenta(s, "[SISTEMA] Cuenta detenida individualmente. Las demas siguen operando.");
+            logCuenta(s, "[SISTEMA] Cuenta detenida individualmente.");
         } else {
             for (SesionBot s : activas) {
                 detenerSesionIndividual(s);
             }
             lblReloginVal.setText(minutosRelogin + " min (--:--)");
-            log("[SISTEMA] Todas las cuentas han sido detenidas.");
+            log("[SISTEMA] Todas las cuentas detenidas.");
         }
         actualizarEstilosIndicadoresNeon();
         actualizarBotonesMandoSegunSeleccion();
@@ -5044,26 +3157,24 @@ public class MainActivity extends Activity {
         s.tiempoInicioSesionMs = 0;
         s.cargandoWeb = false;
         s.progresoWeb = 100;
-        if (s.webView != null) {
-            s.webView.stopLoading();
-        }
+        if (s.webView != null) s.webView.stopLoading();
         actualizarBarraCargaDeSesion(s);
         cambiarEstado(s, EstadoBot.DETENIDO);
-    }
-
-    private void evaluarJS(SesionBot s, String script, ValueCallback<String> callback) {
-        if (s == null || s.webView == null) return;
-        s.webView.evaluateJavascript("(function() { try { " + script + " } catch(e) { return 'ERR:' + e.message; } })()", callback);
     }
 
     private void ocultarTecladoSuave() {
         try {
             View v = getCurrentFocus();
-            if (v != null && (v instanceof WebView)) {
+            if (v instanceof WebView) {
                 InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (imm != null) imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
             }
         } catch (Exception ignored) {}
+    }
+
+    private void evaluarJS(SesionBot s, String script, ValueCallback<String> callback) {
+        if (s == null || s.webView == null) return;
+        s.webView.evaluateJavascript("(function() { try { " + script + " } catch(e) { return 'ERR:' + e.message; } })()", callback);
     }
 
     private void iniciarCicloReloj() {
@@ -5088,23 +3199,23 @@ public class MainActivity extends Activity {
                 ArrayList<SesionBot> activas = obtenerSesionesActivas();
                 boolean internetOk = hayInternetDisponible();
 
-                for (SesionBot s : activas) {
-                    aplicarZoomASesion(s);
-                    if (internetOk && !s.microCortePropio) {
-                        inspeccionarEstadoYUrlReal(s, s.estaCorriendo());
-                    } else if (!internetOk) {
-                        s.tiempoEstadoMs = System.currentTimeMillis();
-                    }
-                }
-
                 if (hayAlgunaCuentaCorriendo()) {
                     verificarTiemposDeSesionIndependientes(activas);
+                    for (SesionBot s : activas) {
+                        if (s.estaCorriendo()) {
+                            if (internetOk && !s.microCortePropio) {
+                                inspeccionarEstadoYUrlReal(s, true);
+                            } else if (!internetOk) {
+                                s.tiempoEstadoMs = System.currentTimeMillis();
+                            }
+                        }
+                    }
                 } else if (lblReloginVal != null) {
                     lblReloginVal.setText(minutosRelogin + " min (--:--)");
                 }
-                handler.postDelayed(this, 600);
+                handler.postDelayed(this, 450);
             }
-        }, 600);
+        }, 450);
     }
 
     private void verificarTiemposDeSesionIndependientes(ArrayList<SesionBot> activas) {
@@ -5114,15 +3225,12 @@ public class MainActivity extends Activity {
 
         for (SesionBot s : activas) {
             if (!s.estaCorriendo()) continue;
-
             if (s.tiempoInicioSesionMs > 0 && s.estadoActual == EstadoBot.VIGILANDO) {
                 long transcurridoSeg = (ahora - s.tiempoInicioSesionMs) / 1000;
                 long restante = Math.max(0, totalSeg - transcurridoSeg);
-                if (menorRestante == -1 || restante < menorRestante) {
-                    menorRestante = restante;
-                }
+                if (menorRestante == -1 || restante < menorRestante) menorRestante = restante;
                 if (transcurridoSeg >= totalSeg) {
-                    logCuenta(s, "[SESION] Tiempo de sesion cumplido. Cerrando sesion en 1 intento...");
+                    logCuenta(s, "[SESION] Tiempo cumplido. Cerrando en 1 intento...");
                     s.intentoLogout = 0;
                     cambiarEstado(s, EstadoBot.CERRANDO_SESION);
                 }
@@ -5130,24 +3238,19 @@ public class MainActivity extends Activity {
         }
 
         if (menorRestante >= 0) {
-            long mins = menorRestante / 60;
-            long secs = menorRestante % 60;
-            lblReloginVal.setText(String.format(Locale.getDefault(), "%d min (%02d:%02d)", minutosRelogin, mins, secs));
+            lblReloginVal.setText(String.format(Locale.getDefault(), "%d min (%02d:%02d)",
+                    minutosRelogin, menorRestante / 60, menorRestante % 60));
         } else {
             lblReloginVal.setText(minutosRelogin + " min (--:--)");
         }
     }
 
-    // =========================================================================================
-    // MOTOR DE INSPECCIÓN Y MÁQUINA DE ESTADOS DEL BOT
-    // =========================================================================================
     private void inspeccionarEstadoYUrlReal(final SesionBot sesion, final boolean ejecutarBot) {
         if (sesion == null || sesion.webView == null) return;
         final long ahora = System.currentTimeMillis();
 
         String jsInspector =
-                "if(document.body){ document.body.style.zoom = '" + nivelZoom + "%'; }" +
-                "var ready = (document.readyState === 'complete');" +
+                "var ready = (document.readyState === 'complete' || document.readyState === 'interactive');" +
                 "var bodyTxt = document.body ? document.body.innerText.toLowerCase() : '';" +
                 "var cargandoTxt = (bodyTxt.indexOf('cargando, por favor espera') !== -1 || bodyTxt.indexOf('procesando') !== -1);" +
                 "var modalLogout = (bodyTxt.indexOf('deseas cerrar tu sesión') !== -1 || bodyTxt.indexOf('deseas cerrar tu sesion') !== -1);" +
@@ -5175,44 +3278,15 @@ public class MainActivity extends Activity {
                 "var tablaIntLista = !!(ready && !cargandoTxt && (bodyTxt.indexOf('operaciones de intervención') !== -1 || visOrd || visMonto));" +
                 "var inicioListo = !!(ready && !cargandoTxt && (menuInt || opsDiv || btnLogout) && (bodyTxt.indexOf('posición global') !== -1 || bodyTxt.indexOf('productos activos') !== -1 || bodyTxt.indexOf('operaciones') !== -1 || bodyTxt.indexOf('últ. conexión') !== -1 || bodyTxt.indexOf('ult. conexión') !== -1));" +
                 "var realUrl = window.location.origin + window.location.pathname;" +
-                "if (tablaIntLista) {" +
-                "  realUrl = 'https://tesoroenlinea.bt.com.ve/int';" +
-                "  if (window.location.pathname !== '/int') { try { history.replaceState(null, '', '/int'); } catch(e){} }" +
-                "} else if (inicioListo) {" +
-                "  if (window.location.pathname.indexOf('/lg') !== -1 || window.location.pathname === '/') {" +
-                "    realUrl = 'https://tesoroenlinea.bt.com.ve/ini';" +
-                "    try { history.replaceState(null, '', '/ini'); } catch(e){}" +
-                "  }" +
-                "} else if (visPass) {" +
-                "  realUrl = 'https://tesoroenlinea.bt.com.ve/lg/cl';" +
-                "  if (window.location.pathname !== '/lg/cl') { try { history.replaceState(null, '', '/lg/cl'); } catch(e){} }" +
-                "} else if (visDoc) {" +
-                "  realUrl = 'https://tesoroenlinea.bt.com.ve/lg';" +
-                "  if (window.location.pathname !== '/lg') { try { history.replaceState(null, '', '/lg'); } catch(e){} }" +
-                "}" +
-                "var codTabla = ''; var tasaTabla = '';" +
-                "try { var primeraFila = document.querySelector('table tbody tr'); if (primeraFila) { var celdas = primeraFila.querySelectorAll('td'); if (celdas.length >= 6) { codTabla = (celdas[0].innerText || '').trim(); tasaTabla = (celdas[5].innerText || '').trim(); } } } catch(e){}" +
+                "if (tablaIntLista) { realUrl = 'https://tesoroenlinea.bt.com.ve/int'; }" +
+                "else if (inicioListo && (window.location.pathname.indexOf('/lg') !== -1 || window.location.pathname === '/')) { realUrl = 'https://tesoroenlinea.bt.com.ve/ini'; }" +
+                "else if (visPass) { realUrl = 'https://tesoroenlinea.bt.com.ve/lg/cl'; }" +
+                "else if (visDoc) { realUrl = 'https://tesoroenlinea.bt.com.ve/lg'; }" +
                 "var inconv = (bodyTxt.indexOf('presentando inconvenientes') !== -1 || bodyTxt.indexOf('no podemos procesar su solicitud') !== -1);" +
                 "var exito = bodyTxt.indexOf('registrada exitosamente') !== -1;" +
                 "var sinCupo = bodyTxt.indexOf('no hay asignación disponible') !== -1;" +
                 "var sesionActivaErr = (bodyTxt.indexOf('sesión activa') !== -1 || bodyTxt.indexOf('sesion activa') !== -1 || bodyTxt.indexOf('posee una sesión') !== -1);" +
-                "return JSON.stringify({" +
-                "  url: realUrl," +
-                "  ready: ready," +
-                "  cargando: cargandoTxt," +
-                "  doc: visDoc," +
-                "  pass: visPass," +
-                "  inicio: inicioListo," +
-                "  tablaInt: tablaIntLista," +
-                "  monto: visMonto," +
-                "  ord: visOrd," +
-                "  modalLogout: modalLogout," +
-                "  logoutOk: !!window.__vbt_logout_ok," +
-                "  csrf: csrfActual || ''," +
-                "  codOp: codTabla || ''," +
-                "  tasaBcv: tasaTabla || ''," +
-                "  inconv: inconv, exito: exito, sinCupo: sinCupo, sesionActivaErr: sesionActivaErr" +
-                "});";
+                "return JSON.stringify({url:realUrl,ready:ready,cargando:cargandoTxt,doc:visDoc,pass:visPass,inicio:inicioListo,tablaInt:tablaIntLista,monto:visMonto,ord:visOrd,logoutOk:!!window.__vbt_logout_ok,csrf:csrfActual||'',inconv:inconv,exito:exito,sinCupo:sinCupo,sesionActivaErr:sesionActivaErr});";
 
         evaluarJS(sesion, jsInspector, raw -> {
             if (raw == null || raw.equals("null")) return;
@@ -5225,36 +3299,28 @@ public class MainActivity extends Activity {
                 }
                 JSONObject st = new JSONObject(clean);
                 String liveUrl = st.optString("url", "");
-                if (!liveUrl.isEmpty()) {
-                    actualizarUrlDeSesion(sesion, liveUrl);
-                }
+                if (!liveUrl.isEmpty()) actualizarUrlDeSesion(sesion, liveUrl);
                 String csrfDet = st.optString("csrf", "");
                 if (!csrfDet.isEmpty()) sesion.csrfTokenGuardado = csrfDet;
-                String codOp = st.optString("codOp", "");
-                if (!codOp.isEmpty()) sesion.ultimoCodigoOpLeido = codOp;
-                String tasaBcv = st.optString("tasaBcv", "");
-                if (!tasaBcv.isEmpty()) sesion.ultimaTasaLeida = tasaBcv;
 
                 if (!ejecutarBot || !sesion.estaCorriendo()) return;
 
-                boolean nav100 = !sesion.cargandoWeb && (sesion.progresoWeb >= 100);
-                boolean ready = st.optBoolean("ready") && nav100;
+                boolean visDoc = st.optBoolean("doc");
+                boolean visPass = st.optBoolean("pass");
+                boolean visInicio = st.optBoolean("inicio");
+                boolean visTablaInt = st.optBoolean("tablaInt");
+                boolean visMonto = st.optBoolean("monto");
+                boolean visOrd = st.optBoolean("ord");
+                boolean critico = (visDoc || visPass || visMonto || visOrd || visInicio || visTablaInt);
+                boolean navOk = (!sesion.cargandoWeb && sesion.progresoWeb >= 100) || critico;
+                boolean ready = st.optBoolean("ready") && navOk;
                 boolean cargando = st.optBoolean("cargando");
 
                 procesarEstadoConDatos(
-                        sesion,
-                        ahora,
-                        ready && !cargando,
-                        st.optBoolean("doc"),
-                        st.optBoolean("pass"),
-                        st.optBoolean("inicio"),
-                        st.optBoolean("tablaInt"),
-                        st.optBoolean("monto"),
-                        st.optBoolean("ord"),
-                        st.optBoolean("logoutOk"),
-                        st.optBoolean("inconv"),
-                        st.optBoolean("exito"),
-                        st.optBoolean("sinCupo"),
+                        sesion, ahora, ready && !cargando,
+                        visDoc, visPass, visInicio, visTablaInt, visMonto, visOrd,
+                        st.optBoolean("logoutOk"), st.optBoolean("inconv"),
+                        st.optBoolean("exito"), st.optBoolean("sinCupo"),
                         st.optBoolean("sesionActivaErr")
                 );
             } catch (Exception ignored) {}
@@ -5274,45 +3340,34 @@ public class MainActivity extends Activity {
         String clvSafe = s.contrasena.replace("\\", "\\\\").replace("'", "\\'");
 
         switch (s.estadoActual) {
-
             case CARGANDO_LOGIN:
                 if (paginaCompleta && visMonto) {
-                    logCuenta(s, "[OK] Formulario detectado en pantalla. Estabilizando 2s...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_FORM);
                     return;
                 }
                 if (paginaCompleta && visInicioCompleto) {
                     s.tiempoInicioSesionMs = ahora;
-                    logCuenta(s, "[OK] Pagina de inicio detectada. Estabilizando 2s...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_INICIO);
                     return;
                 }
                 if (paginaCompleta && visPass) {
-                    logCuenta(s, "[OK] Pantalla de contrasena cargada. Estabilizando 2s...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_PASS);
                     return;
                 }
                 if (paginaCompleta && visDoc) {
-                    logCuenta(s, "[OK] Login cargado completo. Esperando 2s para estabilizar...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_LOGIN);
                     return;
                 }
-                if (ahora - s.tiempoEstadoMs > 25000) {
+                if (ahora - s.tiempoEstadoMs > 20000) {
                     s.tiempoEstadoMs = ahora;
-                    logCuenta(s, "[INFO] Esperando carga completa del login...");
                     s.webView.stopLoading();
                     s.webView.loadUrl(URL_LOGIN);
                 }
                 break;
 
             case ESPERANDO_ESTABILIZAR_LOGIN:
-                if (!visDoc) {
-                    cambiarEstado(s, EstadoBot.CARGANDO_LOGIN);
-                    return;
-                }
-                if (ahora - s.tiempoEstadoMs >= 2000) {
-                    cambiarEstado(s, EstadoBot.ENVIANDO_FASE1);
-                }
+                if (!visDoc) { cambiarEstado(s, EstadoBot.CARGANDO_LOGIN); return; }
+                if (ahora - s.tiempoEstadoMs >= 800) cambiarEstado(s, EstadoBot.ENVIANDO_FASE1);
                 break;
 
             case ENVIANDO_FASE1:
@@ -5331,15 +3386,15 @@ public class MainActivity extends Activity {
                             "  function typeStr(el, str, i, cb) {" +
                             "    if(i < str.length) {" +
                             "      setter.call(el, str.substring(0, i + 1)); el.dispatchEvent(new Event('input', {bubbles:true}));" +
-                            "      setTimeout(function(){ typeStr(el, str, i+1, cb); }, 35);" +
+                            "      setTimeout(function(){ typeStr(el, str, i+1, cb); }, 30);" +
                             "    } else { el.dispatchEvent(new Event('change', {bubbles:true})); if(cb) cb(); }" +
                             "  }" +
                             "  typeStr(d, '" + cedSafe + "', 0, function() {" +
                             "    setTimeout(function() {" +
                             "      typeStr(u, '" + usrSafe + "', 0, function() {" +
-                            "        setTimeout(function() { var btn = document.querySelector(\"button[type='submit'], .btn-primary\"); if(btn) btn.click(); }, 350);" +
+                            "        setTimeout(function() { var btn = document.querySelector(\"button[type='submit'], .btn-primary\"); if(btn) btn.click(); }, 250);" +
                             "      });" +
-                            "    }, 250);" +
+                            "    }, 180);" +
                             "  });" +
                             "}";
                     evaluarJS(s, jsFase1, null);
@@ -5348,32 +3403,22 @@ public class MainActivity extends Activity {
                 break;
 
             case ESPERANDO_CARGA_PASS:
-                if (paginaCompleta && visPass) {
-                    logCuenta(s, "[OK] Fase 2 cargada. Esperando 2s para estabilizar...");
-                    cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_PASS);
-                    return;
-                }
-                if (ahora - s.tiempoEstadoMs > 18000 && paginaCompleta && visDoc) {
-                    logCuenta(s, "[INFO] No avanzo a contrasena. Reintentando Fase 1...");
+                if (paginaCompleta && visPass) { cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_PASS); return; }
+                if (ahora - s.tiempoEstadoMs > 15000 && paginaCompleta && visDoc) {
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_LOGIN);
                 }
                 break;
 
             case ESPERANDO_ESTABILIZAR_PASS:
-                if (!visPass) {
-                    cambiarEstado(s, EstadoBot.ESPERANDO_CARGA_PASS);
-                    return;
-                }
-                if (ahora - s.tiempoEstadoMs >= 2000) {
-                    cambiarEstado(s, EstadoBot.ENVIANDO_FASE2);
-                }
+                if (!visPass) { cambiarEstado(s, EstadoBot.ESPERANDO_CARGA_PASS); return; }
+                if (ahora - s.tiempoEstadoMs >= 800) cambiarEstado(s, EstadoBot.ENVIANDO_FASE2);
                 break;
 
             case ENVIANDO_FASE2:
                 if (!s.accionEnCurso) {
                     s.accionEnCurso = true;
                     ocultarTecladoSuave();
-                    logCuenta(s, "[FASE 2] Escribiendo Contrasena y enviando...");
+                    logCuenta(s, "[FASE 2] Escribiendo Contrasena...");
                     String jsFase2 =
                             "if(document.activeElement && document.activeElement.blur){document.activeElement.blur();}" +
                             "var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;" +
@@ -5383,15 +3428,14 @@ public class MainActivity extends Activity {
                             "  function typeStr(el, str, i, cb) {" +
                             "    if(i < str.length) {" +
                             "      setter.call(el, str.substring(0, i + 1)); el.dispatchEvent(new Event('input', {bubbles:true}));" +
-                            "      setTimeout(function(){ typeStr(el, str, i+1, cb); }, 35);" +
+                            "      setTimeout(function(){ typeStr(el, str, i+1, cb); }, 30);" +
                             "    } else { el.dispatchEvent(new Event('change', {bubbles:true})); if(cb) cb(); }" +
                             "  }" +
                             "  typeStr(p, '" + clvSafe + "', 0, function() {" +
-                            "    setTimeout(function() { var btn = document.querySelector(\"button[type='submit'], .btn-primary\"); if(btn) btn.click(); }, 350);" +
+                            "    setTimeout(function() { var btn = document.querySelector(\"button[type='submit'], .btn-primary\"); if(btn) btn.click(); }, 250);" +
                             "  });" +
                             "}";
                     evaluarJS(s, jsFase2, null);
-                    logCuenta(s, "[INFO] Esperando carga de Inicio completa...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_CARGA_INICIO);
                 }
                 break;
@@ -5399,62 +3443,44 @@ public class MainActivity extends Activity {
             case ESPERANDO_CARGA_INICIO:
                 if (paginaCompleta && visInicioCompleto) {
                     s.tiempoInicioSesionMs = ahora;
-                    logCuenta(s, "[OK] Inicio cargado al 100%. Estabilizando 2s...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_INICIO);
                     return;
                 }
                 if (haySesionActivaErr) {
-                    logCuenta(s, "[ALERTA] El banco indica sesion activa. Reintentando...");
-                    s.tiempoEstadoMs = ahora;
+                    logCuenta(s, "[ALERTA] Sesion activa detectada. Reintentando...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_LOGIN);
                     return;
                 }
                 if (ahora - s.tiempoEstadoMs > 10000 && paginaCompleta && visDoc) {
-                    logCuenta(s, "[INFO] Regreso al login. Reintentando...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_LOGIN);
                 }
                 break;
 
             case ESPERANDO_ESTABILIZAR_INICIO:
-                if (ahora - s.tiempoEstadoMs >= 2000) {
-                    cambiarEstado(s, EstadoBot.NAVEGANDO_MENU);
-                }
+                if (ahora - s.tiempoEstadoMs >= 800) cambiarEstado(s, EstadoBot.NAVEGANDO_MENU);
                 break;
 
             case NAVEGANDO_MENU:
                 if (paginaCompleta && visTablaInt) {
-                    logCuenta(s, "[OK] Seccion de Intervencion cargada. Vigilando...");
+                    logCuenta(s, "[OK] Intervencion cargada. Vigilando...");
                     cambiarEstado(s, EstadoBot.VIGILANDO);
                     return;
                 }
                 if (!s.accionEnCurso) {
                     s.accionEnCurso = true;
-                    logCuenta(s, "[MENU] Abriendo Operaciones Divisas -> Intervencion...");
                     irAIntervencionJS(s);
-                } else if (ahora - s.tiempoEstadoMs > 8000 && paginaCompleta) {
+                } else if (ahora - s.tiempoEstadoMs > 7000 && paginaCompleta) {
                     s.tiempoEstadoMs = ahora;
                     irAIntervencionJS(s);
                 }
                 break;
 
             case VIGILANDO:
-                if (paginaCompleta && visDoc) {
-                    logCuenta(s, "[SESION] Sesion cerrada detectada. Reingresando...");
-                    cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_LOGIN);
-                    return;
-                }
-                if (paginaCompleta && visMonto) {
-                    logCuenta(s, "[OK] Formulario detectado abierto. Estabilizando 2s...");
-                    cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_FORM);
-                    return;
-                }
+                if (paginaCompleta && visDoc) { cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_LOGIN); return; }
+                if (paginaCompleta && visMonto) { cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_FORM); return; }
                 if (paginaCompleta && visOrd) {
                     logCuenta(s, "[ALERTA] BOTON ORDINARIA DETECTADO");
-                    if (!yaAvisoApertura) {
-                        yaAvisoApertura = true;
-                        sonarAlertaOrdinaria();
-                    }
-                    logCuenta(s, "[ACCION] Intento 1: Dando clic en Ordinaria...");
+                    if (!yaAvisoApertura) { yaAvisoApertura = true; sonarAlertaOrdinaria(); }
                     clicarOrdinariaJS(s);
                     cambiarEstado(s, EstadoBot.ESPERANDO_FORM_INTENTO1);
                     return;
@@ -5462,30 +3488,27 @@ public class MainActivity extends Activity {
                 if (paginaCompleta && (ahora - s.tiempoEstadoMs >= intervaloRefresco * 1000L)) {
                     s.tiempoEstadoMs = ahora;
                     s.vueltaActual++;
-                    logCuenta(s, "[Vuelta " + s.vueltaActual + "] Refrescando Intervencion...");
+                    logCuenta(s, "[Vuelta " + s.vueltaActual + "] Refrescando...");
                     irAIntervencionJS(s);
                 }
                 break;
 
             case ESPERANDO_FORM_INTENTO1:
                 if (paginaCompleta && visMonto && !hayInconv) {
-                    logCuenta(s, "[OK] Formulario cargado en Intento 1. Estabilizando 2s...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_FORM);
                     return;
                 }
                 if (hayInconv || (paginaCompleta && ahora - s.tiempoEstadoMs > 4500)) {
-                    logCuenta(s, "[AVISO] Error en Intento 1. Limpiando vista para Intento 2...");
                     irAIntervencionJS(s);
                     cambiarEstado(s, EstadoBot.LIMPIANDO_PANTALLA);
                 }
                 break;
 
             case LIMPIANDO_PANTALLA:
-                if (paginaCompleta && visTablaInt && (ahora - s.tiempoEstadoMs >= 2500)) {
-                    logCuenta(s, "[ACCION] Intento 2: Dando clic en Ordinaria...");
+                if (paginaCompleta && visTablaInt && (ahora - s.tiempoEstadoMs >= 2000)) {
                     clicarOrdinariaJS(s);
                     cambiarEstado(s, EstadoBot.ESPERANDO_FORM_INTENTO2);
-                } else if (ahora - s.tiempoEstadoMs > 10000) {
+                } else if (ahora - s.tiempoEstadoMs > 9000) {
                     clicarOrdinariaJS(s);
                     cambiarEstado(s, EstadoBot.ESPERANDO_FORM_INTENTO2);
                 }
@@ -5493,22 +3516,18 @@ public class MainActivity extends Activity {
 
             case ESPERANDO_FORM_INTENTO2:
                 if (paginaCompleta && visMonto && !hayInconv) {
-                    logCuenta(s, "[OK] Formulario cargado en Intento 2. Estabilizando 2s...");
                     sonarAlertaOrdinaria();
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_FORM);
                     return;
                 }
                 if (hayInconv || (paginaCompleta && ahora - s.tiempoEstadoMs > 5000)) {
-                    logCuenta(s, "[ERROR] Ambos intentos fallaron. Cerrando sesion en 1 intento...");
                     s.intentoLogout = 0;
                     cambiarEstado(s, EstadoBot.CERRANDO_SESION);
                 }
                 break;
 
             case ESPERANDO_ESTABILIZAR_FORM:
-                if (ahora - s.tiempoEstadoMs >= 2000) {
-                    cambiarEstado(s, EstadoBot.LLENANDO_COMPRA);
-                }
+                if (ahora - s.tiempoEstadoMs >= 800) cambiarEstado(s, EstadoBot.LLENANDO_COMPRA);
                 break;
 
             case LLENANDO_COMPRA:
@@ -5523,7 +3542,7 @@ public class MainActivity extends Activity {
                     }
                     pasosJs.append("'").append(montoFormateado).append("']");
 
-                    logCuenta(s, "[COMPRA] Rellenando formulario con monto " + montoFormateado + "...");
+                    logCuenta(s, "[COMPRA] Enviando orden de " + montoFormateado + " $...");
                     String jsCompra =
                             "if(document.activeElement && document.activeElement.blur){document.activeElement.blur();}" +
                             "var d = document.querySelector('#desde'); if(d && d.options.length > 1) { d.selectedIndex = 1; d.dispatchEvent(new Event('change', {bubbles:true})); }" +
@@ -5539,7 +3558,7 @@ public class MainActivity extends Activity {
                             "      setter.call(m, pasos[idx]);" +
                             "      m.dispatchEvent(new Event('input', {bubbles:true}));" +
                             "      m.dispatchEvent(new KeyboardEvent('keyup', {bubbles:true}));" +
-                            "      setTimeout(function(){ escribirPaso(idx + 1); }, 80);" +
+                            "      setTimeout(function(){ escribirPaso(idx + 1); }, 65);" +
                             "    } else {" +
                             "      if(m.value.indexOf('" + montoEntero + "') === -1) {" +
                             "        setter.call(m, '" + montoFormateado + "');" +
@@ -5553,11 +3572,11 @@ public class MainActivity extends Activity {
                             "        setTimeout(function(){" +
                             "          var btnSi = document.querySelector('.swal2-confirm') || Array.from(document.querySelectorAll('button, a')).find(el => el.innerText && (el.innerText.trim().toLowerCase() === 'si' || el.innerText.trim().toLowerCase() === 'sí'));" +
                             "          if(btnSi) btnSi.click();" +
-                            "        }, 900);" +
-                            "      }, 600);" +
+                            "        }, 800);" +
+                            "      }, 500);" +
                             "    }" +
                             "  }" +
-                            "  setTimeout(function(){ escribirPaso(0); }, 250);" +
+                            "  setTimeout(function(){ escribirPaso(0); }, 200);" +
                             "}";
                     evaluarJS(s, jsCompra, null);
                     cambiarEstado(s, EstadoBot.COMPRANDO);
@@ -5566,8 +3585,7 @@ public class MainActivity extends Activity {
 
             case COMPRANDO:
                 if (hayExito) {
-                    logCuenta(s, "[EXITO] ORDEN REGISTRADA CON EXITO (" + s.montoCompra + "$)");
-                    registrarNuevaCompraExitosa(s, s.montoCompra + ".00$", s.ultimaTasaLeida, s.ultimoCodigoOpLeido);
+                    logCuenta(s, "[EXITO] ORDEN REGISTRADA (" + s.montoCompra + "$)");
                     sonarAlertaCompraExitosa();
                     s.compraCompletada = true;
                     s.corriendo = false;
@@ -5575,31 +3593,18 @@ public class MainActivity extends Activity {
                     verificarSiTodasCompraron();
                     return;
                 }
-                if (haySinCupo) {
-                    logCuenta(s, "[AVISO] Sin asignacion disponible en este intento.");
-                    cambiarEstado(s, EstadoBot.VIGILANDO);
-                    return;
-                }
-                if (hayInconv) {
-                    logCuenta(s, "[AVISO] El banco indico inconvenientes. Reintentando...");
-                    cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_FORM);
-                    return;
-                }
+                if (haySinCupo) { cambiarEstado(s, EstadoBot.VIGILANDO); return; }
+                if (hayInconv) { cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_FORM); return; }
                 if (ahora - s.tiempoEstadoMs > 10000) {
-                    logCuenta(s, "[OK] Orden procesada. Retomando vigilancia...");
                     sonarAlertaCompraExitosa();
                     cambiarEstado(s, EstadoBot.VIGILANDO);
                 }
                 break;
 
-            // CIERRE DE SESIÓN EN UN SOLO INTENTO (DIRECTO AL ENDPOINT /logout)
             case CERRANDO_SESION:
                 if (logoutOk || (paginaCompleta && (visDoc || visPass))) {
                     evaluarJS(s, "window.__vbt_logout_ok = false;", null);
-                    logCuenta(s, "[SESION] Sesion cerrada en 1 intento. Reingresando...");
-                    if (!visDoc) {
-                        s.webView.loadUrl(URL_LOGIN);
-                    }
+                    if (!visDoc) s.webView.loadUrl(URL_LOGIN);
                     cambiarEstado(s, EstadoBot.CARGANDO_LOGIN);
                     return;
                 }
@@ -5607,9 +3612,8 @@ public class MainActivity extends Activity {
                     s.accionEnCurso = true;
                     s.intentoLogout = 1;
                     s.tiempoEstadoMs = ahora;
-                    logCuenta(s, "[SESION] Cerrando sesion en 1 intento...");
                     ejecutarScriptLogoutDirecto(s);
-                } else if (ahora - s.tiempoEstadoMs > 2500) {
+                } else if (ahora - s.tiempoEstadoMs > 2400) {
                     s.tiempoEstadoMs = ahora;
                     s.webView.loadUrl(URL_LOGIN);
                     cambiarEstado(s, EstadoBot.CARGANDO_LOGIN);
@@ -5617,7 +3621,7 @@ public class MainActivity extends Activity {
                 break;
 
             case REINICIANDO_RED:
-                if (!s.microCortePropio && (ahora - s.tiempoEstadoMs >= 1600)) {
+                if (!s.microCortePropio && (ahora - s.tiempoEstadoMs >= 1400)) {
                     cambiarEstado(s, EstadoBot.CERRANDO_SESION);
                 }
                 break;
@@ -5628,7 +3632,7 @@ public class MainActivity extends Activity {
         for (SesionBot s : obtenerSesionesActivas()) {
             if (!s.compraCompletada) return;
         }
-        log("[EXITO] TODAS LAS CUENTAS REGISTRADAS COMPRARON CON EXITO");
+        log("[EXITO] TODAS LAS CUENTAS COMPRARON CON EXITO");
         actualizarEstilosIndicadoresNeon();
         actualizarBotonesMandoSegunSeleccion();
     }
@@ -5668,7 +3672,6 @@ public class MainActivity extends Activity {
                 "var sub = document.querySelector(\"a.sidebar-link[href='/int']\");" +
                 "if (sub) {" +
                 "  sub.click();" +
-                "  try { history.replaceState(null, '', '/int'); } catch(e){}" +
                 "} else {" +
                 "  var ops = Array.from(document.querySelectorAll('a')).find(el => el.textContent.includes('Operaciones Divisas'));" +
                 "  if (ops) {" +
@@ -5679,8 +3682,7 @@ public class MainActivity extends Activity {
                 "  setTimeout(function(){" +
                 "    var sub2 = document.querySelector(\"a.sidebar-link[href='/int']\");" +
                 "    if (sub2) { sub2.click(); }" +
-                "    try { history.replaceState(null, '', '/int'); } catch(e){}" +
-                "  }, 650);" +
+                "  }, 600);" +
                 "}";
         evaluarJS(s, jsMenu, null);
     }
