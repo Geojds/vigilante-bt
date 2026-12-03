@@ -120,15 +120,6 @@ public class MainActivity extends Activity {
     private static final int MAX_CUENTAS_SIMULTANEAS = 4;
     private final int[] OPCIONES_MINUTOS = {1, 3, 5, 10, 15, 20, 30};
 
-    // Sistema de Licencias y Verificación (compatible con gestor de licencias)
-    private static final String GH_REPO_OWNER = "Geojds";
-    private static final String GH_REPO_NAME = "vigilante-bt";
-    private static final String GH_TOKEN_B64 = "";
-    private static final String LICENCIA_USUARIO_CLIENTE = "geonaldiaz1";
-    private static final String LICENCIA_CLAVE_CLIENTE = "Valera25**";
-    private static final String LICENCIA_DEVICE_ID_FIJO = "LIBRE";
-    private static final String CLAVE_MAESTRA_VENDEDOR = "geonal11";
-
     // Borde verde oscuro neón para cuenta seleccionada
     private static final String COLOR_BORDE_SELECCION_NEON = "#009E42";
 
@@ -164,13 +155,6 @@ public class MainActivity extends Activity {
     private FrameLayout consoleWrapper;
     private Button btnCuenta, btnOjoPrivacidad, btnIniciar, btnDetener, btnFoldConsola;
 
-    // Overlay de acceso (solo en primer inicio si no está recordado)
-    private LinearLayout loginClienteOverlay;
-    private EditText edtUserLicGlobal, edtPassLicGlobal;
-    private Button btnOjoLicGlobal;
-    private CheckBox chkRecordarGlobal;
-    private TextView lblEstadoValidacionLic;
-
     private boolean usuarioOculto = false;
     private boolean consolaVisible = false; // Plegada por defecto para dar máximo espacio al banco
 
@@ -188,7 +172,6 @@ public class MainActivity extends Activity {
     private boolean pulsoNeon = false;
     private boolean yaAvisoApertura = false;
     private boolean avisoSinInternetMostrado = false;
-    private long ultimaVerificacionNubeMs = 0L;
     private ConnectivityManager.NetworkCallback networkCallback;
     private ConnectivityManager.NetworkCallback priorityNetCallback;
 
@@ -500,8 +483,7 @@ public class MainActivity extends Activity {
     // =========================================================================================
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN
-                && (loginClienteOverlay == null || loginClienteOverlay.getVisibility() != View.VISIBLE)) {
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
             int rawX = (int) ev.getRawX();
             int rawY = (int) ev.getRawY();
 
@@ -575,359 +557,6 @@ public class MainActivity extends Activity {
                 s.tarjetaCompleta.setBackground(fondoRedondeadoConBorde("#18181B", "#2E3035", 6, 1));
             }
         }
-    }
-
-    // =========================================================================================
-    // SISTEMA DE LICENCIAS (VERIFICACIÓN EN NUBE / LOCAL - ENTRADA INSTANTÁNEA SI RECORDADO)
-    // =========================================================================================
-    private String obtenerDeviceIdUnico() {
-        try {
-            String rawId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
-            if (rawId != null && rawId.length() >= 6) {
-                return rawId.toUpperCase(Locale.ROOT);
-            }
-        } catch (Exception ignored) {}
-        return "VBT-" + Build.BOARD.toUpperCase(Locale.ROOT);
-    }
-
-    private String decodificarTokenGitHub() {
-        try {
-            if (GH_TOKEN_B64 == null || GH_TOKEN_B64.isEmpty()) return "";
-            if (GH_TOKEN_B64.matches("^[0-9a-fA-F]+$") && GH_TOKEN_B64.length() % 2 == 0) {
-                int len = GH_TOKEN_B64.length();
-                byte[] out = new byte[len / 2];
-                for (int i = 0; i < len; i += 2) {
-                    out[i / 2] = (byte) (Integer.parseInt(GH_TOKEN_B64.substring(i, i + 2), 16) ^ 0x5A);
-                }
-                return new String(out, StandardCharsets.UTF_8).trim();
-            }
-            return new String(Base64.decode(GH_TOKEN_B64, Base64.DEFAULT), StandardCharsets.UTF_8).trim();
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    private void mostrarAlertaCuentaDesactivada(String detalleExtra) {
-        runOnUiThread(() -> {
-            detenerTodasLasCuentasSilencioso();
-            if (loginClienteOverlay != null) {
-                loginClienteOverlay.setVisibility(View.VISIBLE);
-            }
-            new AlertDialog.Builder(MainActivity.this)
-                    .setTitle("Cuenta Desactivada")
-                    .setMessage(detalleExtra != null && !detalleExtra.isEmpty()
-                            ? detalleExtra
-                            : "Tu sesión no es válida o esta cuenta ha sido desactivada por el administrador.")
-                    .setPositiveButton("Aceptar", null)
-                    .show();
-        });
-    }
-
-    private void guardarDatosExitoLoginLicencia(String usr, String clv, boolean recordar, String deviceId) {
-        prefs.edit()
-                .putBoolean("sesion_cliente_recordada_v3", recordar)
-                .putString("usr_licencia_activa_v3", usr)
-                .putString("clv_licencia_activa_v3", clv)
-                .putString("device_id_vinculado_v3", deviceId)
-                .apply();
-    }
-
-    private void validarCredencialesEnNubeOLocal(final String usrInput, final String clvInput, final boolean recordarChecked, final boolean esChequeoSilencioso) {
-        final String miDeviceId = obtenerDeviceIdUnico();
-
-        if (clvInput.equals(CLAVE_MAESTRA_VENDEDOR)) {
-            guardarDatosExitoLoginLicencia(usrInput, clvInput, recordarChecked, miDeviceId);
-            if (loginClienteOverlay != null) loginClienteOverlay.setVisibility(View.GONE);
-            if (!esChequeoSilencioso) {
-                Toast.makeText(this, "Dispositivo autorizado con Clave Maestra", Toast.LENGTH_SHORT).show();
-            }
-            return;
-        }
-
-        if (!esChequeoSilencioso && lblEstadoValidacionLic != null) {
-            lblEstadoValidacionLic.setVisibility(View.VISIBLE);
-            lblEstadoValidacionLic.setText("Verificando licencia...");
-            lblEstadoValidacionLic.setTextColor(Color.parseColor("#38BDF8"));
-        }
-
-        poolRedRapida.execute(() -> {
-            String tokenGh = decodificarTokenGitHub();
-            boolean verificadoEnNube = false;
-
-            if (!tokenGh.isEmpty() || !GH_REPO_OWNER.isEmpty()) {
-                try {
-                    String apiUrl = "https://api.github.com/repos/" + GH_REPO_OWNER + "/" + GH_REPO_NAME + "/contents/licencias.json";
-                    HttpURLConnection conn = (HttpURLConnection) new URL(apiUrl).openConnection(Proxy.NO_PROXY);
-                    conn.setUseCaches(false);
-                    conn.setConnectTimeout(6000);
-                    conn.setReadTimeout(6000);
-                    conn.setRequestMethod("GET");
-                    conn.setRequestProperty("Accept", "application/vnd.github.v3+json");
-                    if (!tokenGh.isEmpty()) {
-                        conn.setRequestProperty("Authorization", "token " + tokenGh);
-                    }
-
-                    int code = conn.getResponseCode();
-                    if (code == 200) {
-                        BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
-                        StringBuilder sb = new StringBuilder();
-                        String line;
-                        while ((line = br.readLine()) != null) sb.append(line);
-                        br.close();
-
-                        JSONObject metaJson = new JSONObject(sb.toString());
-                        String shaArchivo = metaJson.optString("sha", "");
-                        String contentB64 = metaJson.optString("content", "").replaceAll("\\s+", "");
-                        String jsonText = new String(Base64.decode(contentB64, Base64.DEFAULT), StandardCharsets.UTF_8);
-
-                        JSONArray listaUsuarios = new JSONArray(jsonText);
-                        verificadoEnNube = true;
-                        JSONObject usuarioEncontrado = null;
-
-                        for (int i = 0; i < listaUsuarios.length(); i++) {
-                            JSONObject obj = listaUsuarios.optJSONObject(i);
-                            if (obj != null && obj.optString("usuario", "").equalsIgnoreCase(usrInput)) {
-                                usuarioEncontrado = obj;
-                                break;
-                            }
-                        }
-
-                        if (usuarioEncontrado == null) {
-                            runOnUiThread(() -> {
-                                if (lblEstadoValidacionLic != null) lblEstadoValidacionLic.setVisibility(View.GONE);
-                                if (esChequeoSilencioso) {
-                                    mostrarAlertaCuentaDesactivada("Tu usuario ya no se encuentra activo en el sistema.");
-                                } else {
-                                    Toast.makeText(MainActivity.this, "Usuario no registrado", Toast.LENGTH_SHORT).show();
-                                }
-                            });
-                            return;
-                        }
-
-                        if (!usuarioEncontrado.optBoolean("activo", true)) {
-                            mostrarAlertaCuentaDesactivada("Esta cuenta ha sido desactivada. Tu sesión ya no es válida.");
-                            return;
-                        }
-
-                        if (!usuarioEncontrado.optString("clave", "").equals(clvInput)) {
-                            runOnUiThread(() -> {
-                                if (lblEstadoValidacionLic != null) lblEstadoValidacionLic.setVisibility(View.GONE);
-                                if (esChequeoSilencioso) {
-                                    mostrarAlertaCuentaDesactivada("La contraseña de tu cuenta fue modificada. Inicia sesión nuevamente.");
-                                } else {
-                                    Toast.makeText(MainActivity.this, "Contraseña incorrecta", Toast.LENGTH_SHORT).show();
-                                }
-                            });
-                            return;
-                        }
-
-                        String deviceRegistrado = usuarioEncontrado.optString("device", "LIBRE").trim();
-                        if (!deviceRegistrado.equalsIgnoreCase("LIBRE")
-                                && !deviceRegistrado.isEmpty()
-                                && !deviceRegistrado.equalsIgnoreCase(miDeviceId)) {
-                            runOnUiThread(() -> {
-                                if (lblEstadoValidacionLic != null) lblEstadoValidacionLic.setVisibility(View.GONE);
-                                mostrarAlertaCuentaDesactivada("Este usuario ya está vinculado a otro teléfono (ID: " + deviceRegistrado + ").");
-                            });
-                            return;
-                        }
-
-                        if (deviceRegistrado.equalsIgnoreCase("LIBRE") && !tokenGh.isEmpty() && !shaArchivo.isEmpty()) {
-                            try {
-                                usuarioEncontrado.put("device", miDeviceId);
-                                String nuevoContenidoB64 = Base64.encodeToString(
-                                        listaUsuarios.toString(2).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
-                                JSONObject bodyPut = new JSONObject();
-                                bodyPut.put("message", "Vincular dispositivo " + usrInput + " [skip ci]");
-                                bodyPut.put("content", nuevoContenidoB64);
-                                bodyPut.put("sha", shaArchivo);
-
-                                HttpURLConnection putConn = (HttpURLConnection) new URL(apiUrl).openConnection(Proxy.NO_PROXY);
-                                putConn.setConnectTimeout(6000);
-                                putConn.setReadTimeout(6000);
-                                putConn.setRequestMethod("PUT");
-                                putConn.setDoOutput(true);
-                                putConn.setRequestProperty("Accept", "application/vnd.github.v3+json");
-                                putConn.setRequestProperty("Authorization", "token " + tokenGh);
-                                putConn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                                OutputStream os = putConn.getOutputStream();
-                                os.write(bodyPut.toString().getBytes(StandardCharsets.UTF_8));
-                                os.flush();
-                                os.close();
-                                putConn.getResponseCode();
-                            } catch (Exception ignored) {}
-                        }
-
-                        runOnUiThread(() -> {
-                            if (lblEstadoValidacionLic != null) lblEstadoValidacionLic.setVisibility(View.GONE);
-                            if (!esChequeoSilencioso) {
-                                guardarDatosExitoLoginLicencia(usrInput, clvInput, recordarChecked, miDeviceId);
-                            }
-                            if (loginClienteOverlay != null) loginClienteOverlay.setVisibility(View.GONE);
-                        });
-                        return;
-                    }
-                } catch (Exception ignored) {}
-            }
-
-            if (!verificadoEnNube) {
-                runOnUiThread(() -> {
-                    if (lblEstadoValidacionLic != null) lblEstadoValidacionLic.setVisibility(View.GONE);
-                    if (esChequeoSilencioso) return;
-
-                    if (!usrInput.equalsIgnoreCase(LICENCIA_USUARIO_CLIENTE)) {
-                        Toast.makeText(MainActivity.this, "Usuario incorrecto", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    if (!clvInput.equals(LICENCIA_CLAVE_CLIENTE)) {
-                        Toast.makeText(MainActivity.this, "Contraseña incorrecta", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    if (!LICENCIA_DEVICE_ID_FIJO.equalsIgnoreCase("LIBRE")
-                            && !LICENCIA_DEVICE_ID_FIJO.equalsIgnoreCase(miDeviceId)) {
-                        mostrarAlertaCuentaDesactivada("Esta licencia pertenece a otro dispositivo (" + LICENCIA_DEVICE_ID_FIJO + ").");
-                        return;
-                    }
-
-                    guardarDatosExitoLoginLicencia(usrInput, clvInput, recordarChecked, miDeviceId);
-                    if (loginClienteOverlay != null) loginClienteOverlay.setVisibility(View.GONE);
-                });
-            }
-        });
-    }
-
-    private LinearLayout construirOverlayLoginCliente() {
-        final String miDeviceId = obtenerDeviceIdUnico();
-        boolean yaRecordado = prefs.getBoolean("sesion_cliente_recordada_v3", false);
-        String usrGuardado = prefs.getString("usr_licencia_activa_v3", "");
-        String clvGuardada = prefs.getString("clv_licencia_activa_v3", "");
-
-        LinearLayout overlay = new LinearLayout(this);
-        overlay.setOrientation(LinearLayout.VERTICAL);
-        overlay.setGravity(Gravity.CENTER);
-        overlay.setBackgroundColor(Color.parseColor("#0B0F19"));
-        overlay.setPadding(dp(24), dp(24), dp(24), dp(24));
-        overlay.setClickable(true);
-        overlay.setElevation(dp(90));
-        overlay.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // Si ya está recordado, entra directo al bot sin bloquear la pantalla y verifica en segundo plano
-        if (yaRecordado && !usrGuardado.isEmpty() && !clvGuardada.isEmpty()) {
-            overlay.setVisibility(View.GONE);
-            validarCredencialesEnNubeOLocal(usrGuardado, clvGuardada, true, true);
-        }
-
-        LinearLayout cardLogin = new LinearLayout(this);
-        cardLogin.setOrientation(LinearLayout.VERTICAL);
-        cardLogin.setGravity(Gravity.CENTER_HORIZONTAL);
-        cardLogin.setPadding(dp(20), dp(22), dp(20), dp(20));
-        cardLogin.setBackground(fondoRedondeadoConBorde("#141C2F", "#2563EB", 18, 1));
-
-        ImageView logo = new ImageView(this);
-        logo.setImageBitmap(crearLogoTransparenteBT());
-        LinearLayout.LayoutParams lpLogo = new LinearLayout.LayoutParams(dp(54), dp(54));
-        lpLogo.setMargins(0, 0, 0, dp(10));
-        cardLogin.addView(logo, lpLogo);
-
-        TextView tit = crearTexto("Acceso Vigilante BT", "#F8FAFC", 19f, true);
-        tit.setGravity(Gravity.CENTER);
-        cardLogin.addView(tit, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView sub = crearTexto("Ingresa tu usuario y contraseña para continuar.", "#93C5FD", 11.5f, false);
-        sub.setGravity(Gravity.CENTER);
-        sub.setPadding(0, dp(4), 0, dp(14));
-        cardLogin.addView(sub, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView lblDev = crearTexto("ID de Dispositivo: " + miDeviceId + " (Toca para copiar)", "#38BDF8", 10.5f, true);
-        lblDev.setGravity(Gravity.CENTER);
-        lblDev.setPadding(dp(12), dp(6), dp(12), dp(6));
-        lblDev.setBackground(fondoRedondeadoConBorde("#0F172A", "#1E3A8A", 10, 1));
-        lblDev.setOnClickListener(v -> {
-            ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cb != null) {
-                cb.setPrimaryClip(ClipData.newPlainText("ID Dispositivo", miDeviceId));
-                Toast.makeText(this, "ID de Dispositivo copiado", Toast.LENGTH_SHORT).show();
-            }
-        });
-        LinearLayout.LayoutParams lpDev = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpDev.setMargins(0, 0, 0, dp(14));
-        cardLogin.addView(lblDev, lpDev);
-
-        edtUserLicGlobal = new EditText(this);
-        edtUserLicGlobal.setHint("Usuario");
-        edtUserLicGlobal.setTextSize(13.5f);
-        edtUserLicGlobal.setHintTextColor(Color.parseColor("#64748B"));
-        edtUserLicGlobal.setTextColor(Color.parseColor("#F8FAFC"));
-        edtUserLicGlobal.setSingleLine(true);
-        edtUserLicGlobal.setBackground(fondoRedondeadoConBorde("#0B0F19", "#334155", 10, 1));
-        edtUserLicGlobal.setPadding(dp(12), dp(8), dp(12), dp(8));
-        if (yaRecordado && !usrGuardado.isEmpty()) edtUserLicGlobal.setText(usrGuardado);
-        LinearLayout.LayoutParams lpInput = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
-        lpInput.setMargins(0, 0, 0, dp(10));
-        cardLogin.addView(edtUserLicGlobal, lpInput);
-
-        LinearLayout filaPassLic = new LinearLayout(this);
-        filaPassLic.setOrientation(LinearLayout.HORIZONTAL);
-        filaPassLic.setGravity(Gravity.CENTER_VERTICAL);
-
-        edtPassLicGlobal = new EditText(this);
-        edtPassLicGlobal.setHint("Contraseña");
-        edtPassLicGlobal.setTextSize(13.5f);
-        edtPassLicGlobal.setHintTextColor(Color.parseColor("#64748B"));
-        edtPassLicGlobal.setTextColor(Color.parseColor("#F8FAFC"));
-        edtPassLicGlobal.setSingleLine(true);
-        edtPassLicGlobal.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        edtPassLicGlobal.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        edtPassLicGlobal.setBackground(fondoRedondeadoConBorde("#0B0F19", "#334155", 10, 1));
-        edtPassLicGlobal.setPadding(dp(12), dp(8), dp(12), dp(8));
-        if (yaRecordado && !clvGuardada.isEmpty()) edtPassLicGlobal.setText(clvGuardada);
-
-        btnOjoLicGlobal = crearBotonConIcono("EYE_OFF", "", "#1E293B", "#F8FAFC", 12, null);
-        btnOjoLicGlobal.setOnClickListener(v -> toggleCampoOjo(edtPassLicGlobal, btnOjoLicGlobal));
-
-        LinearLayout.LayoutParams lpEdtPass = new LinearLayout.LayoutParams(0, dp(40), 1f);
-        lpEdtPass.setMargins(0, 0, dp(6), 0);
-        filaPassLic.addView(edtPassLicGlobal, lpEdtPass);
-        filaPassLic.addView(btnOjoLicGlobal, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        cardLogin.addView(filaPassLic, lpInput);
-
-        chkRecordarGlobal = new CheckBox(this);
-        chkRecordarGlobal.setText("Recordar siempre");
-        chkRecordarGlobal.setTextColor(Color.parseColor("#E2E8F0"));
-        chkRecordarGlobal.setTextSize(12f);
-        chkRecordarGlobal.setChecked(yaRecordado || usrGuardado.isEmpty());
-        LinearLayout.LayoutParams lpChk = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpChk.setMargins(0, dp(2), 0, dp(10));
-        cardLogin.addView(chkRecordarGlobal, lpChk);
-
-        lblEstadoValidacionLic = crearTexto("", "#38BDF8", 11f, true);
-        lblEstadoValidacionLic.setGravity(Gravity.CENTER);
-        lblEstadoValidacionLic.setVisibility(View.GONE);
-        lblEstadoValidacionLic.setPadding(0, 0, 0, dp(8));
-        cardLogin.addView(lblEstadoValidacionLic, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        Button btnEntrarLic = crearBotonConIcono("CHECK", "Iniciar sesión", "#2563EB", "#FFFFFF", 13, () -> {
-            String uIngresado = edtUserLicGlobal.getText().toString().trim();
-            String pIngresada = edtPassLicGlobal.getText().toString().trim();
-            if (uIngresado.isEmpty() || pIngresada.isEmpty()) {
-                Toast.makeText(this, "Ingresa tu usuario y contraseña", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            validarCredencialesEnNubeOLocal(uIngresado, pIngresada, chkRecordarGlobal.isChecked(), false);
-        });
-        cardLogin.addView(btnEntrarLic, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
-
-        overlay.addView(cardLogin, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return overlay;
     }
 
     // =========================================================================================
@@ -1822,10 +1451,6 @@ public class MainActivity extends Activity {
         root.addView(webViewContainer, lpWeb);
 
         frameRoot.addView(root);
-
-        // Sin SplashWebView pesado: entra directo al bot (o al login si es la primera vez)
-        loginClienteOverlay = construirOverlayLoginCliente();
-        frameRoot.addView(loginClienteOverlay);
         setContentView(frameRoot);
     }
 
@@ -3183,18 +2808,6 @@ public class MainActivity extends Activity {
             public void run() {
                 pulsoNeon = !pulsoNeon;
                 actualizarEstilosIndicadoresNeon();
-
-                long ahoraCiclo = System.currentTimeMillis();
-                if (ahoraCiclo - ultimaVerificacionNubeMs > 30000) {
-                    ultimaVerificacionNubeMs = ahoraCiclo;
-                    if (loginClienteOverlay != null && loginClienteOverlay.getVisibility() != View.VISIBLE) {
-                        String uAct = prefs.getString("usr_licencia_activa_v3", "");
-                        String cAct = prefs.getString("clv_licencia_activa_v3", "");
-                        if (!uAct.isEmpty() && !cAct.isEmpty()) {
-                            validarCredencialesEnNubeOLocal(uAct, cAct, true, true);
-                        }
-                    }
-                }
 
                 ArrayList<SesionBot> activas = obtenerSesionesActivas();
                 boolean internetOk = hayInternetDisponible();
