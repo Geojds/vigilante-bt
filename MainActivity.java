@@ -33,10 +33,12 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
@@ -62,6 +64,7 @@ import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
+import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -318,7 +321,7 @@ public class MainActivity extends Activity {
         String cedula = "";
         String usuario = "";
         String contrasena = "";
-        int montoCompra = 300;
+        int montoCompra = 500;
 
         String csrfTokenGuardado = "";
         String ultimaTasaLeida = "--";
@@ -387,6 +390,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
+        } catch (Throwable ignored) {}
         prefs = getSharedPreferences("VigilanteBTPrefs", Context.MODE_PRIVATE);
 
         temaActual = prefs.getInt("tema_app_v2", 0);
@@ -931,7 +938,7 @@ public class MainActivity extends Activity {
     }
 
     private String obtenerMontoCuentaFormateado(SesionBot s) {
-        int m = (s != null && esMontoValido(s.montoCompra)) ? s.montoCompra : 300;
+        int m = (s != null && esMontoValido(s.montoCompra)) ? s.montoCompra : 500;
         return m + ",00";
     }
 
@@ -986,7 +993,7 @@ public class MainActivity extends Activity {
         edtMonto.setTypeface(null, Typeface.BOLD);
         edtMonto.setGravity(Gravity.CENTER);
         edtMonto.setInputType(InputType.TYPE_CLASS_NUMBER);
-        edtMonto.setText(String.valueOf(esMontoValido(montoInicial) ? montoInicial : 300));
+        edtMonto.setText(String.valueOf(esMontoValido(montoInicial) ? montoInicial : 500));
         edtMonto.setSelection(edtMonto.getText().length());
         edtMonto.setBackground(fondoRedondeadoConBorde("#27272A", "#3F3F46", 8, 1));
         edtMonto.setPadding(dp(10), dp(10), dp(10), dp(10));
@@ -3518,6 +3525,7 @@ public class MainActivity extends Activity {
 
             WebView wv = new WebView(this);
             wv.setBackgroundColor(Color.parseColor("#18181B"));
+            wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
             configurarPerfilAisladoWebView(wv, i);
 
@@ -3530,10 +3538,15 @@ public class MainActivity extends Activity {
             ws.setSupportZoom(true);
             ws.setBuiltInZoomControls(true);
             ws.setDisplayZoomControls(false);
+            ws.setRenderPriority(WebSettings.RenderPriority.HIGH);
+            ws.setCacheMode(WebSettings.LOAD_DEFAULT);
             ws.setBlockNetworkLoads(false);
             ws.setBlockNetworkImage(modoTurboSinImagenes);
             ws.setLoadsImagesAutomatically(!modoTurboSinImagenes);
             ws.setTextZoom(nivelZoom);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            }
             ws.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Slot/" + (i + 1));
 
             CookieManager cm = CookieManager.getInstance();
@@ -3546,9 +3559,6 @@ public class MainActivity extends Activity {
                     sesion.progresoWeb = newProgress;
                     sesion.cargandoWeb = (newProgress < 100);
                     actualizarBarraCargaDeSesion(sesion);
-                    if (newProgress >= 55) {
-                        aplicarZoomASesion(sesion);
-                    }
                 }
             });
 
@@ -3587,6 +3597,16 @@ public class MainActivity extends Activity {
                     actualizarBarraCargaDeSesion(sesion);
                     actualizarUrlDeSesion(sesion, url);
                     aplicarZoomASesion(sesion);
+                    if (sesion.estaCorriendo()) {
+                        evaluarJS(sesion, "if(document.activeElement && document.activeElement.blur){document.activeElement.blur();}", null);
+                        ocultarTecladoSuave();
+                    }
+                }
+
+                @SuppressLint("WebViewClientOnReceivedSslError")
+                @Override
+                public void onReceivedSslError(WebView view, SslErrorHandler handlerSsl, SslError error) {
+                    if (handlerSsl != null) handlerSsl.proceed();
                 }
 
                 @Override
@@ -3595,17 +3615,7 @@ public class MainActivity extends Activity {
                         sesion.cargandoWeb = false;
                         sesion.progresoWeb = 100;
                         actualizarBarraCargaDeSesion(sesion);
-                        mantenerPaginaQuietaSinError(view);
                     }
-                }
-
-                @SuppressWarnings("deprecation")
-                @Override
-                public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
-                    sesion.cargandoWeb = false;
-                    sesion.progresoWeb = 100;
-                    actualizarBarraCargaDeSesion(sesion);
-                    mantenerPaginaQuietaSinError(view);
                 }
             });
 
@@ -3623,8 +3633,6 @@ public class MainActivity extends Activity {
             sesion.btnMontoMini = btnMontoMini;
             sesion.barraProgresoMini = progMini;
             sesion.webView = wv;
-
-            wv.loadUrl(URL_LOGIN);
         }
 
         edtUrlBar.setText(URL_LOGIN);
@@ -4328,7 +4336,7 @@ public class MainActivity extends Activity {
             sesiones[i].cedula = "";
             sesiones[i].usuario = "";
             sesiones[i].contrasena = "";
-            sesiones[i].montoCompra = 300;
+            sesiones[i].montoCompra = 500;
         }
 
         int slot = 0;
@@ -4342,11 +4350,25 @@ public class MainActivity extends Activity {
                     sesiones[slot].cedula = d.optString("cedula", "");
                     sesiones[slot].usuario = d.optString("usuario", "");
                     sesiones[slot].contrasena = d.optString("clave", "");
-                    int mCuenta = d.optInt("monto", 300);
-                    sesiones[slot].montoCompra = esMontoValido(mCuenta) ? mCuenta : 300;
+                    int mCuenta = d.optInt("monto", 500);
+                    sesiones[slot].montoCompra = esMontoValido(mCuenta) ? mCuenta : 500;
                     slot++;
                 }
             }
+        }
+
+        // Cargar URL_LOGIN solo en las cuentas visibles/activas para no saturar la red al iniciar
+        boolean algunaActiva = false;
+        for (int i = 0; i < MAX_CUENTAS_SIMULTANEAS; i++) {
+            if (sesiones[i].activa) {
+                algunaActiva = true;
+                if (sesiones[i].webView != null && (sesiones[i].webView.getUrl() == null || sesiones[i].webView.getUrl().isEmpty())) {
+                    sesiones[i].webView.loadUrl(URL_LOGIN);
+                }
+            }
+        }
+        if (!algunaActiva && sesiones[0].webView != null && (sesiones[0].webView.getUrl() == null || sesiones[0].webView.getUrl().isEmpty())) {
+            sesiones[0].webView.loadUrl(URL_LOGIN);
         }
 
         actualizarTextoBotonUsuario();
@@ -4410,7 +4432,7 @@ public class MainActivity extends Activity {
                 final String usrKey = kIt.next();
                 JSONObject objC = cuentasObj.optJSONObject(usrKey);
                 String cedInfo = objC != null ? (objC.optString("tipo_doc", "V") + "-" + objC.optString("cedula", "")) : "";
-                int montoInfo = (objC != null && esMontoValido(objC.optInt("monto", 300))) ? objC.optInt("monto", 300) : 300;
+                int montoInfo = (objC != null && esMontoValido(objC.optInt("monto", 500))) ? objC.optInt("monto", 500) : 500;
 
                 LinearLayout filaChk = new LinearLayout(this);
                 filaChk.setOrientation(LinearLayout.HORIZONTAL);
@@ -4629,10 +4651,10 @@ public class MainActivity extends Activity {
                 return;
             }
             try {
-                int montoPrevio = 300;
+                int montoPrevio = 500;
                 JSONObject existente = cuentasObj.optJSONObject(u);
-                if (existente != null && esMontoValido(existente.optInt("monto", 300))) {
-                    montoPrevio = existente.optInt("monto", 300);
+                if (existente != null && esMontoValido(existente.optInt("monto", 500))) {
+                    montoPrevio = existente.optInt("monto", 500);
                 }
                 JSONObject nuevo = new JSONObject();
                 nuevo.put("tipo_doc", t);
@@ -4663,10 +4685,10 @@ public class MainActivity extends Activity {
             String pPend = edtClave.getText().toString().trim();
             if (!uPend.isEmpty() && !cPend.isEmpty() && !pPend.isEmpty()) {
                 try {
-                    int montoPrevio = 300;
+                    int montoPrevio = 500;
                     JSONObject existente = cuentasObj.optJSONObject(uPend);
-                    if (existente != null && esMontoValido(existente.optInt("monto", 300))) {
-                        montoPrevio = existente.optInt("monto", 300);
+                    if (existente != null && esMontoValido(existente.optInt("monto", 500))) {
+                        montoPrevio = existente.optInt("monto", 500);
                     }
                     JSONObject nuevo = new JSONObject();
                     nuevo.put("tipo_doc", tipoSeleccionado[0]);
@@ -4702,7 +4724,7 @@ public class MainActivity extends Activity {
                 if (o != null) {
                     listaComprasExitosas.add(new RegistroCompraExitosa(
                             o.optString("usuario", ""), o.optString("cedula", ""),
-                            o.optString("fechaHora", ""), o.optString("montoUsd", "300$"),
+                            o.optString("fechaHora", ""), o.optString("montoUsd", "500$"),
                             o.optString("tasaBcv", "--"), o.optString("codigoOp", "--")));
                 }
             }
@@ -5010,15 +5032,22 @@ public class MainActivity extends Activity {
         s.webView.evaluateJavascript("(function() { try { " + script + " } catch(e) { return 'ERR:' + e.message; } })()", callback);
     }
 
+    private void ocultarTecladoSuave() {
+        try {
+            View v = getCurrentFocus();
+            if (v != null && (v instanceof WebView)) {
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {}
+    }
+
     private void iniciarCicloReloj() {
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
                 pulsoNeon = !pulsoNeon;
                 actualizarEstilosIndicadoresNeon();
-                if (barraGlassActiva && !barraOcultaActualmente) {
-                    actualizarEfectoBlurBarraGlass();
-                }
 
                 long ahoraCiclo = System.currentTimeMillis();
                 if (ahoraCiclo - ultimaVerificacionNubeMs > 30000) {
@@ -5035,23 +5064,23 @@ public class MainActivity extends Activity {
                 ArrayList<SesionBot> activas = obtenerSesionesActivas();
                 boolean internetOk = hayInternetDisponible();
 
-                for (SesionBot s : activas) {
-                    aplicarZoomASesion(s);
-                    if (internetOk && !s.microCortePropio) {
-                        inspeccionarEstadoYUrlReal(s, s.estaCorriendo());
-                    } else if (!internetOk) {
-                        s.tiempoEstadoMs = System.currentTimeMillis();
-                    }
-                }
-
                 if (hayAlgunaCuentaCorriendo()) {
                     verificarTiemposDeSesionIndependientes(activas);
+                    for (SesionBot s : activas) {
+                        if (s.estaCorriendo()) {
+                            if (internetOk && !s.microCortePropio) {
+                                inspeccionarEstadoYUrlReal(s, true);
+                            } else if (!internetOk) {
+                                s.tiempoEstadoMs = System.currentTimeMillis();
+                            }
+                        }
+                    }
                 } else if (lblReloginVal != null) {
                     lblReloginVal.setText(minutosRelogin + " min (--:--)");
                 }
-                handler.postDelayed(this, 600);
+                handler.postDelayed(this, 400);
             }
-        }, 600);
+        }, 400);
     }
 
     private void verificarTiemposDeSesionIndependientes(ArrayList<SesionBot> activas) {
@@ -5093,8 +5122,7 @@ public class MainActivity extends Activity {
         final long ahora = System.currentTimeMillis();
 
         String jsInspector =
-                "if(document.body){ document.body.style.zoom = '" + nivelZoom + "%'; }" +
-                "var ready = (document.readyState === 'complete');" +
+                "var ready = (document.readyState === 'complete' || document.readyState === 'interactive');" +
                 "var bodyTxt = document.body ? document.body.innerText.toLowerCase() : '';" +
                 "var cargandoTxt = (bodyTxt.indexOf('cargando, por favor espera') !== -1 || bodyTxt.indexOf('procesando') !== -1);" +
                 "var modalLogout = (bodyTxt.indexOf('deseas cerrar tu sesión') !== -1 || bodyTxt.indexOf('deseas cerrar tu sesion') !== -1);" +
@@ -5184,20 +5212,27 @@ public class MainActivity extends Activity {
 
                 if (!ejecutarBot || !sesion.estaCorriendo()) return;
 
-                boolean nav100 = !sesion.cargandoWeb && (sesion.progresoWeb >= 100);
-                boolean ready = st.optBoolean("ready") && nav100;
+                boolean visDoc = st.optBoolean("doc");
+                boolean visPass = st.optBoolean("pass");
+                boolean visInicio = st.optBoolean("inicio");
+                boolean visTablaInt = st.optBoolean("tablaInt");
+                boolean visMonto = st.optBoolean("monto");
+                boolean visOrd = st.optBoolean("ord");
+                boolean elementoCriticoListo = (visDoc || visPass || visMonto || visOrd || visInicio || visTablaInt);
+                boolean navCompleta = (!sesion.cargandoWeb && sesion.progresoWeb >= 100) || elementoCriticoListo;
+                boolean ready = st.optBoolean("ready") && navCompleta;
                 boolean cargando = st.optBoolean("cargando");
 
                 procesarEstadoConDatos(
                         sesion,
                         ahora,
                         ready && !cargando,
-                        st.optBoolean("doc"),
-                        st.optBoolean("pass"),
-                        st.optBoolean("inicio"),
-                        st.optBoolean("tablaInt"),
-                        st.optBoolean("monto"),
-                        st.optBoolean("ord"),
+                        visDoc,
+                        visPass,
+                        visInicio,
+                        visTablaInt,
+                        visMonto,
+                        visOrd,
                         st.optBoolean("logoutOk"),
                         st.optBoolean("inconv"),
                         st.optBoolean("exito"),
@@ -5257,7 +5292,7 @@ public class MainActivity extends Activity {
                     cambiarEstado(s, EstadoBot.CARGANDO_LOGIN);
                     return;
                 }
-                if (ahora - s.tiempoEstadoMs >= 2000) {
+                if (ahora - s.tiempoEstadoMs >= 600) {
                     cambiarEstado(s, EstadoBot.ENVIANDO_FASE1);
                 }
                 break;
@@ -5265,27 +5300,28 @@ public class MainActivity extends Activity {
             case ENVIANDO_FASE1:
                 if (!s.accionEnCurso) {
                     s.accionEnCurso = true;
+                    ocultarTecladoSuave();
                     logCuenta(s, "[FASE 1] Escribiendo Cedula y Usuario...");
                     String jsFase1 =
+                            "if(document.activeElement && document.activeElement.blur){document.activeElement.blur();}" +
                             "var sel = document.querySelector('#tipodocben');" +
                             "if(sel) { for(var i=0; i<sel.options.length; i++) { if(sel.options[i].text.trim().toUpperCase() === '" + s.tipoDoc + "') { sel.selectedIndex = i; break; } } sel.dispatchEvent(new Event('change', {bubbles:true})); }" +
                             "var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;" +
                             "var d = document.querySelector('#documento'); var u = document.querySelector('#username');" +
                             "if(d && u) {" +
-                            "  d.focus(); setter.call(d, ''); setter.call(u, '');" +
+                            "  setter.call(d, ''); setter.call(u, '');" +
                             "  function typeStr(el, str, i, cb) {" +
                             "    if(i < str.length) {" +
                             "      setter.call(el, str.substring(0, i + 1)); el.dispatchEvent(new Event('input', {bubbles:true}));" +
-                            "      setTimeout(function(){ typeStr(el, str, i+1, cb); }, 35);" +
+                            "      setTimeout(function(){ typeStr(el, str, i+1, cb); }, 30);" +
                             "    } else { el.dispatchEvent(new Event('change', {bubbles:true})); if(cb) cb(); }" +
                             "  }" +
                             "  typeStr(d, '" + cedSafe + "', 0, function() {" +
                             "    setTimeout(function() {" +
-                            "      u.focus();" +
                             "      typeStr(u, '" + usrSafe + "', 0, function() {" +
-                            "        setTimeout(function() { var btn = document.querySelector(\"button[type='submit'], .btn-primary\"); if(btn) btn.click(); }, 350);" +
+                            "        setTimeout(function() { var btn = document.querySelector(\"button[type='submit'], .btn-primary\"); if(btn) btn.click(); }, 250);" +
                             "      });" +
-                            "    }, 250);" +
+                            "    }, 180);" +
                             "  });" +
                             "}";
                     evaluarJS(s, jsFase1, null);
@@ -5295,7 +5331,7 @@ public class MainActivity extends Activity {
 
             case ESPERANDO_CARGA_PASS:
                 if (paginaCompleta && visPass) {
-                    logCuenta(s, "[OK] Fase 2 cargada. Esperando 2s para estabilizar...");
+                    logCuenta(s, "[OK] Fase 2 cargada...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_PASS);
                     return;
                 }
@@ -5310,7 +5346,7 @@ public class MainActivity extends Activity {
                     cambiarEstado(s, EstadoBot.ESPERANDO_CARGA_PASS);
                     return;
                 }
-                if (ahora - s.tiempoEstadoMs >= 2000) {
+                if (ahora - s.tiempoEstadoMs >= 600) {
                     cambiarEstado(s, EstadoBot.ENVIANDO_FASE2);
                 }
                 break;
@@ -5318,20 +5354,22 @@ public class MainActivity extends Activity {
             case ENVIANDO_FASE2:
                 if (!s.accionEnCurso) {
                     s.accionEnCurso = true;
+                    ocultarTecladoSuave();
                     logCuenta(s, "[FASE 2] Escribiendo Contrasena y enviando...");
                     String jsFase2 =
+                            "if(document.activeElement && document.activeElement.blur){document.activeElement.blur();}" +
                             "var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;" +
                             "var p = document.querySelector('#password');" +
                             "if(p) {" +
-                            "  p.focus(); setter.call(p, '');" +
+                            "  setter.call(p, '');" +
                             "  function typeStr(el, str, i, cb) {" +
                             "    if(i < str.length) {" +
                             "      setter.call(el, str.substring(0, i + 1)); el.dispatchEvent(new Event('input', {bubbles:true}));" +
-                            "      setTimeout(function(){ typeStr(el, str, i+1, cb); }, 35);" +
+                            "      setTimeout(function(){ typeStr(el, str, i+1, cb); }, 30);" +
                             "    } else { el.dispatchEvent(new Event('change', {bubbles:true})); if(cb) cb(); }" +
                             "  }" +
                             "  typeStr(p, '" + clvSafe + "', 0, function() {" +
-                            "    setTimeout(function() { var btn = document.querySelector(\"button[type='submit'], .btn-primary\"); if(btn) btn.click(); }, 350);" +
+                            "    setTimeout(function() { var btn = document.querySelector(\"button[type='submit'], .btn-primary\"); if(btn) btn.click(); }, 250);" +
                             "  });" +
                             "}";
                     evaluarJS(s, jsFase2, null);
@@ -5343,7 +5381,7 @@ public class MainActivity extends Activity {
             case ESPERANDO_CARGA_INICIO:
                 if (paginaCompleta && visInicioCompleto) {
                     s.tiempoInicioSesionMs = ahora;
-                    logCuenta(s, "[OK] Inicio cargado al 100%. Estabilizando 2s...");
+                    logCuenta(s, "[OK] Inicio cargado al 100%...");
                     cambiarEstado(s, EstadoBot.ESPERANDO_ESTABILIZAR_INICIO);
                     return;
                 }
@@ -5360,7 +5398,7 @@ public class MainActivity extends Activity {
                 break;
 
             case ESPERANDO_ESTABILIZAR_INICIO:
-                if (ahora - s.tiempoEstadoMs >= 2000) {
+                if (ahora - s.tiempoEstadoMs >= 600) {
                     cambiarEstado(s, EstadoBot.NAVEGANDO_MENU);
                 }
                 break;
@@ -5450,7 +5488,7 @@ public class MainActivity extends Activity {
                 break;
 
             case ESPERANDO_ESTABILIZAR_FORM:
-                if (ahora - s.tiempoEstadoMs >= 2000) {
+                if (ahora - s.tiempoEstadoMs >= 600) {
                     cambiarEstado(s, EstadoBot.LLENANDO_COMPRA);
                 }
                 break;
@@ -5458,6 +5496,7 @@ public class MainActivity extends Activity {
             case LLENANDO_COMPRA:
                 if (!s.accionEnCurso) {
                     s.accionEnCurso = true;
+                    ocultarTecladoSuave();
                     String montoEntero = String.valueOf(s.montoCompra);
                     String montoFormateado = obtenerMontoCuentaFormateado(s);
                     StringBuilder pasosJs = new StringBuilder("[");
@@ -5468,6 +5507,7 @@ public class MainActivity extends Activity {
 
                     logCuenta(s, "[COMPRA] Rellenando formulario con monto " + montoFormateado + "...");
                     String jsCompra =
+                            "if(document.activeElement && document.activeElement.blur){document.activeElement.blur();}" +
                             "var d = document.querySelector('#desde'); if(d && d.options.length > 1) { d.selectedIndex = 1; d.dispatchEvent(new Event('change', {bubbles:true})); }" +
                             "var h = document.querySelector('#hasta'); if(h && h.options.length > 1) { h.selectedIndex = 1; h.dispatchEvent(new Event('change', {bubbles:true})); }" +
                             "var o = document.querySelector('#origen'); if(o) { for(var i=0;i<o.options.length;i++){ if(o.options[i].text.includes('" + ORIGEN_FONDOS + "')){ o.selectedIndex=i; break; } } o.dispatchEvent(new Event('change', {bubbles:true})); }" +
@@ -5475,7 +5515,6 @@ public class MainActivity extends Activity {
                             "var m = document.querySelector('#monto');" +
                             "var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;" +
                             "if(m) {" +
-                            "  m.focus();" +
                             "  var pasos = " + pasosJs.toString() + ";" +
                             "  function escribirPaso(idx) {" +
                             "    if(idx < pasos.length) {" +
